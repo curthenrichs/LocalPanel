@@ -22,6 +22,7 @@ It must not know the Polip protocol. The sketches connect the two libraries.
 | `local-node-logic.*` | When to try a network, when the setup network is open, all wait times. No WiFi calls |
 | `local-node-settings.*` | Checks and stores settings |
 | `local-node-web.*` | Settings page, login, search for networks |
+| `local-node-dashboard.*` | Page and API to control the device |
 
 Dependencies: the ESP8266 core only. Spec and plan are in `docs/superpowers/`.
 
@@ -49,5 +50,9 @@ test sketches here.
   asked for the password again.
 - Every form needs the form code, and all text from outside must go through `local_node_escape_html()`. Network names come
   from anyone nearby.
+- The API needs the header `X-Local-Node: 1` to set something. Browsers do not let other websites send it, so do not
+  answer `OPTIONS` requests or add CORS headers.
+- Only setting something counts as using the page. The dashboard reloads the state every 5 s, and that must not stop the
+  WiFi tries.
 - A new setup password applies to the login at once, and to the setup network the next time it opens.
 - Joining a network and opening the setup network each pause `loop()` for up to 1 s, inside the chip's own code.

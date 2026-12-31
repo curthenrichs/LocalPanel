@@ -28,7 +28,7 @@ extern "C" {
 //  Preprocessor Constants
 //==============================================================================
 
-#define SETTINGS_PATH                   "/settings"
+#define SETTINGS_PATH                   LOCAL_NODE_SETTINGS_PATH
 #define SEARCH_PATH                     "/settings/search"
 #define DNS_PORT                        (53)
 #define MAX_NETWORKS                    (20)
@@ -53,7 +53,7 @@ body{font:16px sans-serif;max-width:26em;margin:1em auto;padding:0 1em;color:#22
 label{display:block;margin:1em 0 .2em}input,select,button{font:inherit;padding:.5em;box-sizing:border-box}
 input[type=text],input[type=password],select{width:100%}button{margin-top:1em}
 h2{font-size:1.1em;margin:1.8em 0 0}.box{padding:.7em;border-radius:.3em;background:#eee}
-.error{background:#fbd5d5}.warn{background:#fdeeba}small{color:#555}</style>
+button.on{background:#1a6;color:#fff}.error{background:#fbd5d5}.warn{background:#fdeeba}small{color:#555}</style>
 )";
 
 static local_node_t* _node = NULL;
@@ -77,10 +77,6 @@ static int _numNetworks = 0;
 static void _checkRequest();
 static void _updateDns();
 static void _updateSearch();
-static bool _isOnSetupNetwork();
-static bool _isAllowed();
-static bool _hasFormCode();
-static void _redirect(const String& location);
 static void _handleOther();
 static void _handlePage();
 static void _handleSave();
@@ -108,7 +104,6 @@ void local_node_web_begin(local_node_t* node) {
     }
 
     if (firstTime) {
-        server->on("/", HTTP_GET, _handleOther);
         server->on(SETTINGS_PATH, HTTP_GET, _handlePage);
         server->on(SETTINGS_PATH, HTTP_POST, _handleSave);
         server->on(SEARCH_PATH, HTTP_POST, _handleSearch);
@@ -235,16 +230,16 @@ static void _updateSearch() {
 //  Private Function Implementation - Requests
 //==============================================================================
 
-static bool _isOnSetupNetwork() {
+bool local_node_web_on_setup_network() {
     WiFiClient& client = local_node_web_server(_node)->client();
     return _node->state.apUp && local_node_is_setup_client(client.localIP(), client.remoteIP(), 
         WiFi.softAPIP(), WiFi.localIP(), WiFi.subnetMask());
 }
 
 //! Asks for the login if needed. Answers the request itself if it returns false
-static bool _isAllowed() {
+bool local_node_web_is_allowed() {
     ESP8266WebServer* server = local_node_web_server(_node);
-    if (_isOnSetupNetwork() || server->authenticate(LOCAL_NODE_LOGIN_USER, _node->state.settings.setupPassword)) {
+    if (local_node_web_on_setup_network() || server->authenticate(LOCAL_NODE_LOGIN_USER, _node->state.settings.setupPassword)) {
         return true;
     }
     server->requestAuthentication(DIGEST_AUTH, _node->state.id, F("Please log in"));
@@ -252,7 +247,7 @@ static bool _isAllowed() {
 }
 
 //! Another website could send a form through the owner's browser, but it cannot know the code
-static bool _hasFormCode() {
+bool local_node_web_has_form_code() {
     ESP8266WebServer* server = local_node_web_server(_node);
     if (server->arg("code") == _formCode) {
         return true;
@@ -261,45 +256,48 @@ static bool _hasFormCode() {
     return false;
 }
 
-static void _redirect(const String& location) {
+void local_node_web_redirect(const String& location) {
     ESP8266WebServer* server = local_node_web_server(_node);
     server->sendHeader(F("Location"), location);
     // 303 makes the browser load the page after a form, instead of sending the form again
     server->send(server->method() == HTTP_POST ? 303 : 302, F("text/plain"), "");
 }
 
+void local_node_web_open_settings() {
+    const bool onSetup = local_node_web_on_setup_network();
+    local_node_web_redirect(onSetup ? String("http://") + WiFi.softAPIP().toString() + SETTINGS_PATH : String(SETTINGS_PATH));
+}
+
 static void _handleOther() {
     ESP8266WebServer* server = local_node_web_server(_node);
-    if (_isOnSetupNetwork()) {
-        _redirect(String("http://") + WiFi.softAPIP().toString() + SETTINGS_PATH);
-    } else if (server->uri() == "/") {
-        _redirect(SETTINGS_PATH);
+    if (local_node_web_on_setup_network()) {
+        local_node_web_open_settings();
     } else {
         server->send(404, F("text/plain"), F("Not found"));
     }
 }
 
 static void _handlePage() {
-    if (_isAllowed()) {
+    if (local_node_web_is_allowed()) {
         _node->state.pageUsed = true;
         _sendPage(200, "");
     }
 }
 
 static void _handleSearch() {
-    if (_isAllowed() && _hasFormCode()) {
+    if (local_node_web_is_allowed() && local_node_web_has_form_code()) {
         _node->state.pageUsed = true;
         if (_search == SEARCH_NONE) {
             _search = SEARCH_WANTED;
         }
         _searchAsked = true;
-        _redirect(SETTINGS_PATH);
+        local_node_web_redirect(SETTINGS_PATH);
     }
 }
 
 //! Checks everything first, so that either all or nothing is saved
 static void _handleSave() {
-    if (!_isAllowed() || !_hasFormCode()) {
+    if (!local_node_web_is_allowed() || !local_node_web_has_form_code()) {
         return;
     }
     _node->state.pageUsed = true;
@@ -355,7 +353,7 @@ static void _handleSave() {
     } else { // The network is only saved once it works, the status tells how that goes
         local_node_try_network(_node, ssid.c_str(), wifiPassword.c_str());
     }
-    _redirect(SETTINGS_PATH);
+    local_node_web_redirect(SETTINGS_PATH);
 }
 
 //==============================================================================
@@ -369,14 +367,16 @@ static void _sendPage(int code, const String& error) {
     const bool searching = _search != SEARCH_NONE;
     const String id = local_node_escape_html(state.id);
 
-    String page;
-    page.reserve(5000);
-    page += FPSTR(PAGE_START);
+    String head;
     // Reloading deletes what is typed, so only when the owner just asked for something
     if ((tryingNew || (searching && _searchAsked)) && error.length() == 0) {
-        page += F("<meta http-equiv=\"refresh\" content=\"3;url=" SETTINGS_PATH "\">");
+        head = F("<meta http-equiv=\"refresh\" content=\"3;url=" SETTINGS_PATH "\">");
     }
-    page += "<title>" + id + "</title></head><body><h1>" + id + "</h1>";
+    String page = local_node_web_page_start(head);
+    page.reserve(5000);
+    if (_node->numControls > 0) {
+        page += F("<p><a href=\"/\">Controls</a></p>");
+    }
 
     // Status and messages
     if (error.length() > 0) {
@@ -400,14 +400,14 @@ static void _sendPage(int code, const String& error) {
     }
 
     // Search has its own form, so that it does not save anything
-    page += "<form method=\"post\" action=\"" SEARCH_PATH "\"><input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
+    page += "<form method=\"post\" action=\"" SEARCH_PATH "\">" + local_node_web_form_code_field();
     page += F("<button>Search for networks</button>");
     page += searching ? F(" Searching...</form>") : F("</form>");
 
     // Settings
     const String url = (error.length() > 0) ? server->arg("serverUrl") : String(local_node_server_url(_node));
     const bool useServer = (error.length() > 0) ? server->hasArg("useServer") : state.settings.serverEnabled;
-    page += "<form method=\"post\" action=\"" SETTINGS_PATH "\"><input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
+    page += "<form method=\"post\" action=\"" SETTINGS_PATH "\">" + local_node_web_form_code_field();
     page += F("<h2>WiFi</h2><label for=\"s\">Network</label><select id=\"s\" name=\"ssid\">");
     const String chosen = (error.length() > 0) ? server->arg("ssid") : String(state.settings.ssid);
     if (chosen.length() > 0) {
@@ -435,6 +435,20 @@ static void _sendPage(int code, const String& error) {
         "<input type=\"password\" id=\"p\" name=\"setupPassword\" autocomplete=\"new-password\">"
         "<small>For this page and the setup network. Leave empty to keep it.</small><br><button>Save</button></form></body></html>");
 
+    local_node_web_send_page(code, page);
+}
+
+String local_node_web_form_code_field() {
+    return "<input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
+}
+
+String local_node_web_page_start(const String& head) {
+    const String id = local_node_escape_html(_node->state.id);
+    return String(FPSTR(PAGE_START)) + head + "<title>" + id + "</title></head><body><h1>" + id + "</h1>";
+}
+
+void local_node_web_send_page(int code, const String& page) {
+    ESP8266WebServer* server = local_node_web_server(_node);
     server->sendHeader(F("Cache-Control"), F("no-store"));
     server->sendHeader(F("X-Frame-Options"), F("DENY"));
     server->send(code, F("text/html"), page);

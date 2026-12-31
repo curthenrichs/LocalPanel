@@ -5,6 +5,7 @@ Arduino library (`local-node`) that takes care of WiFi for ESP8266 devices:
 - The sketch runs at once and joins WiFi in the background. Without WiFi, the device still works.
 - WiFi is set up from a phone. The device opens its own setup network when it needs one.
 - A settings page for WiFi, a server address and the setup password, also on the home network.
+- A page and a small API to control the device. The sketch only lists what can be controlled.
 
 The library knows nothing about the server or its protocol. It only keeps the address for the sketch.
 
@@ -63,6 +64,37 @@ void loop() {
 | `local_node_id(&node)` | Name on the network, for example `grow-light-a1b2` |
 | `local_node_reset(&node)` | Deletes all settings and restarts. Give the owner a way to do this |
 | `local_node_web_server(&node)` | The web server on port 80, to add pages |
+
+### Controls
+
+```cpp
+static const local_node_control_t CONTROLS[] = {
+    // name       label         type               options       get       set
+    {"power",     "Power",      LOCAL_NODE_CHOICE, "on,off",     getPower, setPower},
+    {"off_after", "Off in (h)", LOCAL_NODE_NUMBER, "0,24",       getHours, setHours},
+    {"runtime",   "Runtime",    LOCAL_NODE_TEXT,   NULL,         getTime,  NULL},
+    {"home",      "Home",       LOCAL_NODE_BUTTON, NULL,         NULL,     goHome},
+};
+
+// In setup(), before local_node_begin
+node.controls = CONTROLS;
+node.numControls = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
+```
+
+`get` is `String get()`, `set` is `void set(const String& value)`. `set` only gets values that fit the options. It must
+not wait, only note what to do.
+
+The page is at `http://<name>.local/`, with the same login as the settings. Other programs can use the API:
+
+```
+curl --digest -u admin:<password> http://<name>.local/api/state
+curl --digest -u admin:<password> -H "X-Local-Node: 1" -d "power=on" http://<name>.local/api/state
+```
+
+Both answer with `{"id":"grow-light-a1b2","state":{"power":"on","off_after":"0"}}`, all values are text. Several values can
+be set at once, separated by `&`. If one is wrong, none is set and the answer is `{"error":"..."}` with status 400.
+
+### Limits
 
 Only one node per sketch. Do not use WiFiManager next to it, and do not use `EEPROM` for anything else. A network that
 WiFiManager saved is used as long as there are no other settings.

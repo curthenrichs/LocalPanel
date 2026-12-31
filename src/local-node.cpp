@@ -81,6 +81,7 @@ void local_node_begin(local_node_t* node, unsigned long now) {
     WiFi.hostname(node->state.id);
 
     local_node_web_begin(node);
+    local_node_dashboard_begin(node);
 }
 
 void local_node_update(local_node_t* node, unsigned long now) {

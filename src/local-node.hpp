@@ -18,6 +18,7 @@
 
 #include "./local-node-settings.hpp"
 #include "./local-node-logic.hpp"
+#include "./local-node-dashboard.hpp"
 
 //==============================================================================
 //  Public Data Structure Declaration
@@ -33,6 +34,8 @@ typedef struct _local_node {
      */
     const char* name = "esp8266";       //! Kind of device, e.g. "grow-light". Letters, digits and hyphens
     const char* defaultServerUrl = "";  //! Used until the owner sets another address
+    const local_node_control_t* controls = NULL; //! What can be controlled, must stay in memory
+    int numControls = 0;
 
     /**
      * Called from local_node_update. Set to NULL if not used

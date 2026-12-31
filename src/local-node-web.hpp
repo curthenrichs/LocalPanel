@@ -24,6 +24,7 @@
 //==============================================================================
 
 #define LOCAL_NODE_LOGIN_USER           "admin"
+#define LOCAL_NODE_SETTINGS_PATH        "/settings"
 #define LOCAL_NODE_REQUEST_TIMEOUT      (30000UL)   //! The chip restarts if one request takes longer (ms)
 
 //==============================================================================
@@ -39,6 +40,18 @@ void local_node_web_update(local_node_t* node);
  * @brief Makes text from outside, such as network names, safe to show in a page
  */
 String local_node_escape_html(const String& text);
+/**
+ * For pages of the library. The first two answer the request themselves if they return false
+ */
+bool local_node_web_is_allowed();           //! Asks for the login if needed
+bool local_node_web_has_form_code();
+String local_node_web_form_code_field();
+bool local_node_web_on_setup_network();
+void local_node_web_redirect(const String& location);
+void local_node_web_open_settings();
+String local_node_web_page_start(const String& head); //! Up to the heading, with the name of the device
+void local_node_web_send_page(int code, const String& page);
+
 /**
  * @brief True if a request came over the setup network, which needs no login
  * 
