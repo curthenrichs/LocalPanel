@@ -217,7 +217,8 @@ const char* local_node_status_text(local_node_t* node); // "Not connected", "Try
   - On the board: `local_node_escape_html("<b>\"&'")` gives `&lt;b&gt;&quot;&amp;&#39;`.
 - [ ] **Step 2: Run them, expect failures.**
 - [ ] **Step 3: Implement.** Digest login, skipped when `server.client().localIP()` is the address of the setup network. The
-  form code is 16 random bytes made at each start. All text from outside goes through `local_node_escape_html`. The DNS
+  form code is 16 random bytes made at each start. Only requests to `/settings` count as using the page. Phones check for
+  internet by themselves, and that must not stop the WiFi tries. All text from outside goes through `local_node_escape_html`. The DNS
   server for the setup network runs only while that is open.
 - [ ] **Step 4: Run page and board tests, expect** all passed.
 - [ ] **Step 5: Show the diff,** commit after approval.
