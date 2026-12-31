@@ -93,7 +93,8 @@ It replaces WiFiManager. It knows nothing about the Polip protocol, sketches con
 
 ### Known limits
 
-- The core's web server can pause `loop()` for up to 5 s if a client sends half a request and stops.
+- The core's web server can wait forever for the rest of a broken request, even before the login. The device restarts if
+  one request takes more than 30 s.
 - Joining a network can move the setup network to another radio channel, and phones may drop out for a moment.
 - Only 2.4 GHz networks, because of the chip.
 

@@ -54,6 +54,10 @@ typedef struct _local_node {
         bool newNetwork = false;        //! Try it with the next update
         bool pageUsed = false;          //! Since the last update
         String newResult;               //! Why the new network did not work
+        unsigned long newResultTime = 0; //! When that happened (ms)
+        char serverUrl[129] = "";       //! In use, from the settings or the default
+        bool apUp = false;              //! Setup network was opened successfully
+        unsigned long apTime = 0;       //! Last attempt to open it (ms)
         String statusText;
     } state;
 } local_node_t;
@@ -75,7 +79,7 @@ void local_node_update(local_node_t* node, unsigned long now);
 bool local_node_is_connected(local_node_t* node);
 //! True if the owner wants the device to use a server
 bool local_node_server_enabled(local_node_t* node);
-//! Server address, "http://host:port". The pointer stays valid
+//! Server address, "http://host:port". The pointer stays valid and always shows the address in use
 const char* local_node_server_url(local_node_t* node);
 //! Name on the network, e.g. "grow-light-a1b2"
 const char* local_node_id(local_node_t* node);
@@ -87,6 +91,8 @@ ESP8266WebServer* local_node_web_server(local_node_t* node);
 /**
  * @brief Saves changed settings. Tells the sketch if the server changed. A change of the network is
  *  only used after a restart, see local_node_try_network
+ * 
+ * @param settings replaces everything, so change a fresh copy of node->state.settings
  * @return false if saving failed, nothing is changed then
  */
 bool local_node_change_settings(local_node_t* node, const local_node_settings_t* settings);

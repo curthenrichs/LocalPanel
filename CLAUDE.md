@@ -1,0 +1,53 @@
+# Local Node
+
+Arduino library (`local-node`) for WiFi setup and saved settings on ESP8266. Made for the grow light, the air purifier
+and both binary switch examples, which will use it from tickets 4 to 6 on.
+
+It must not know the Polip protocol. The sketches connect the two libraries.
+
+## Working rules
+
+- Work only from an approved ticket, one at a time. The owner reviews each diff before it is committed.
+- Ask before changing the login, saved settings or dependencies.
+- Report other bugs and ideas instead of fixing them along the way.
+- Do not wait on the network in `local_node_begin()` or `local_node_update()`.
+- Say what was compiled, what was tested, and what was tried on real hardware. These are different claims.
+
+## Files
+
+| File | Contents |
+|---|---|
+| `local-node.h` | What sketches include |
+| `local-node.*` | Public functions. Carries out what the logic decides |
+| `local-node-logic.*` | When to try a network, when the setup network is open, all wait times. No WiFi calls |
+| `local-node-settings.*` | Checks and stores settings |
+| `local-node-web.*` | Settings page, login, search for networks |
+
+Dependencies: the ESP8266 core only. Spec and plan are in `docs/superpowers/`.
+
+## Tests
+
+Kept outside this repo on purpose, in `local_node_tests/` in the Arduino sketchbook folder, see its README. Do not add
+test sketches here.
+
+## Behaviour to know
+
+- Raise `SETTINGS_VERSION` when `local_node_settings_t` changes. Old settings are then dropped, so the owner has to set up
+  the device again.
+- An empty `serverUrl` means the default of the sketch.
+- `WiFi.persistent(false)`: the chip's own copy of the network is only read, for devices that used WiFiManager.
+  `local_node_settings_erase()` clears it too, and must wait for it: the chip forgets a network in use only a moment later.
+- Leave the old network before joining a new one, otherwise the old connection counts as success.
+- The chip cannot search and join at the same time, so a search waits for the end of a try.
+- Only requests to `/settings` count as using the page. Phones check for internet by themselves.
+- On the setup network the page has no login. `local_node_is_setup_client()` decides that. The address a client connected
+  to is not enough: the chip answers on the home network for the address of its setup network too.
+- The core's web server can wait forever for a broken `multipart/form-data` request, before any of our code runs. A timer
+  restarts the chip after 30 s.
+- The core's login keeps one nonce for all clients and does not compare the signed address with the requested one. Someone
+  who can read the traffic can repeat a login until the next refused request. Two devices using the page in turn may be
+  asked for the password again.
+- Every form needs the form code, and all text from outside must go through `local_node_escape_html()`. Network names come
+  from anyone nearby.
+- A new setup password applies to the login at once, and to the setup network the next time it opens.
+- Joining a network and opening the setup network each pause `loop()` for up to 1 s, inside the chip's own code.

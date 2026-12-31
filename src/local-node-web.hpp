@@ -24,6 +24,7 @@
 //==============================================================================
 
 #define LOCAL_NODE_LOGIN_USER           "admin"
+#define LOCAL_NODE_REQUEST_TIMEOUT      (30000UL)   //! The chip restarts if one request takes longer (ms)
 
 //==============================================================================
 //  Public Function Prototypes
@@ -38,6 +39,19 @@ void local_node_web_update(local_node_t* node);
  * @brief Makes text from outside, such as network names, safe to show in a page
  */
 String local_node_escape_html(const String& text);
+/**
+ * @brief True if a request came over the setup network, which needs no login
+ * 
+ * The address it was sent to is not enough: the chip also answers on the home network for the
+ * address of its setup network.
+ * @param local address that the request was sent to
+ * @param remote address that it came from
+ * @param ap address of the setup network, always with mask 255.255.255.0
+ * @param station address on the home network, 0.0.0.0 if not connected
+ * @param stationMask of the home network
+ */
+bool local_node_is_setup_client(const IPAddress& local, const IPAddress& remote, const IPAddress& ap, 
+        const IPAddress& station, const IPAddress& stationMask);
 
 //==============================================================================
 

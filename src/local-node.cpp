@@ -26,6 +26,8 @@
 
 #define HTTP_PORT                       (80)
 #define MAX_NAME_LENGTH                 (27)    // Leaves room for "-a1b2" in 32 characters
+#define AP_RETRY_TIME                   (10000UL)   // After the setup network could not be opened (ms)
+#define RESULT_TIME                     (600000UL)  // How long the problem with a new network is shown (ms)
 
 //==============================================================================
 //  Private Module Variables
@@ -44,7 +46,8 @@ static volatile int _failReason = 0;    // Last failure (WiFiDisconnectReason), 
 static void _makeId(local_node_t* node);
 static void _startTry(const char* ssid, const char* password);
 static String _describeFailure(int reason, const char* ssid);
-static void _openAp(local_node_t* node);
+static void _openAp(local_node_t* node, unsigned long now);
+static void _useServerUrl(local_node_t* node);
 static void _startLocalName(local_node_t* node);
 
 //==============================================================================
@@ -56,6 +59,7 @@ void local_node_begin(local_node_t* node, unsigned long now) {
     local_node_settings_load(&node->state.settings);
     local_node_logic_begin(&node->state.logic, now);
     _makeId(node);
+    _useServerUrl(node);
 
     // Settings are kept by this library, not by the chip
     WiFi.persistent(false);
@@ -98,11 +102,17 @@ void local_node_update(local_node_t* node, unsigned long now) {
     }
     if (actions.dropNew) {
         state.newResult = _describeFailure(_failReason, state.newSsid);
+        state.newResultTime = now;
+    } else if (state.newResult.length() > 0 && (now - state.newResultTime) >= RESULT_TIME) {
+        state.newResult = "";
     }
     if (actions.saveNew) {
         strlcpy(state.settings.ssid, state.newSsid, sizeof(state.settings.ssid));
         strlcpy(state.settings.wifiPassword, state.newPassword, sizeof(state.settings.wifiPassword));
-        local_node_settings_save(&state.settings);
+        if (!local_node_settings_save(&state.settings)) {
+            state.newResult = String(state.newSsid) + " works, but could not be saved";
+            state.newResultTime = now;
+        }
     }
     if (actions.startSaved) {
         _startTry(state.settings.ssid, state.settings.wifiPassword);
@@ -110,11 +120,13 @@ void local_node_update(local_node_t* node, unsigned long now) {
     if (actions.startNew) {
         _startTry(state.newSsid, state.newPassword);
     }
-    if (actions.openAp) {
-        _openAp(node);
+    if (actions.openAp || (state.logic.apOpen && !state.apUp && (now - state.apTime) >= AP_RETRY_TIME)) {
+        _openAp(node, now);
     }
     if (actions.closeAp) {
         WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
+        state.apUp = false;
     }
 
     if (!wasConnected && state.logic.mode == LOCAL_NODE_CONNECTED) {
@@ -139,8 +151,7 @@ bool local_node_server_enabled(local_node_t* node) {
 }
 
 const char* local_node_server_url(local_node_t* node) {
-    const char* url = node->state.settings.serverUrl;
-    return (url[0] != '\0') ? url : node->defaultServerUrl;
+    return node->state.serverUrl;
 }
 
 const char* local_node_id(local_node_t* node) {
@@ -166,6 +177,7 @@ bool local_node_change_settings(local_node_t* node, const local_node_settings_t*
     const String oldUrl = local_node_server_url(node);
     const bool wasEnabled = local_node_server_enabled(node);
     node->state.settings = *settings;
+    _useServerUrl(node);
     if (node->hooks.serverChangedCb != NULL
             && (oldUrl != local_node_server_url(node) || wasEnabled != local_node_server_enabled(node))) {
         node->hooks.serverChangedCb(node);
@@ -242,9 +254,14 @@ static String _describeFailure(int reason, const char* ssid) {
     }
 }
 
-static void _openAp(local_node_t* node) {
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(node->state.id, node->state.settings.setupPassword);
+static void _openAp(local_node_t* node, unsigned long now) {
+    node->state.apTime = now;
+    node->state.apUp = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(node->state.id, node->state.settings.setupPassword);
+}
+
+static void _useServerUrl(local_node_t* node) {
+    const char* url = node->state.settings.serverUrl;
+    strlcpy(node->state.serverUrl, (url[0] != '\0') ? url : node->defaultServerUrl, sizeof(node->state.serverUrl));
 }
 
 //! Makes the device reachable as <id>.local

@@ -16,6 +16,11 @@
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <ESP8266WiFi.h>
+#include <Ticker.h>
+
+extern "C" {
+#include <user_interface.h>
+}
 
 #include "./local-node-web.hpp"
 
@@ -57,6 +62,11 @@ static bool _dnsRunning = false;
 static String _formCode;                // Proves that a form comes from our own page
 static String _message;                 // Shown once, on the next page
 static _search_t _search = SEARCH_NONE;
+static bool _searchAsked = false;       // By the owner, not by the device itself
+static bool _searchDisturbed = false;   // A try to join began meanwhile
+static Ticker _requestTimer;
+static volatile bool _inRequest = false;
+static volatile unsigned long _requestStart = 0;    // ms
 static String _networks[MAX_NETWORKS];  // Strongest first
 static int _numNetworks = 0;
 
@@ -64,6 +74,7 @@ static int _numNetworks = 0;
 //  Private Function Prototypes
 //==============================================================================
 
+static void _checkRequest();
 static void _updateDns();
 static void _updateSearch();
 static bool _isOnSetupNetwork();
@@ -103,13 +114,18 @@ void local_node_web_begin(local_node_t* node) {
         server->on(SEARCH_PATH, HTTP_POST, _handleSearch);
         server->onNotFound(_handleOther);
         server->begin();
+        _requestTimer.attach_ms(1000, _checkRequest);
     }
 }
 
 void local_node_web_update(local_node_t* node) {
     _updateDns();
     _updateSearch();
+
+    _requestStart = millis();
+    _inRequest = true;
     local_node_web_server(node)->handleClient();
+    _inRequest = false;
 }
 
 String local_node_escape_html(const String& text) {
@@ -128,16 +144,35 @@ String local_node_escape_html(const String& text) {
     return safe;
 }
 
+bool local_node_is_setup_client(const IPAddress& local, const IPAddress& remote, const IPAddress& ap, 
+        const IPAddress& station, const IPAddress& stationMask) {
+    const uint32_t apMask = IPAddress(255, 255, 255, 0).v4();
+    const bool fromSetup = (remote.v4() & apMask) == (ap.v4() & apMask);
+    // If the home network uses the same addresses, nobody can tell. Ask for the login then
+    const bool fromHome = station.v4() != 0 
+        && (remote.v4() & stationMask.v4()) == (station.v4() & stationMask.v4());
+    return local == ap && fromSetup && !fromHome;
+}
+
 //==============================================================================
 //  Private Function Implementation - Background
 //==============================================================================
 
+//! The web server of the core can wait forever for the rest of a broken request, and nothing else
+//! runs meanwhile. Called by a timer, so it still works then
+static void _checkRequest() {
+    if (_inRequest && (millis() - _requestStart) >= LOCAL_NODE_REQUEST_TIMEOUT) {
+        system_restart();
+    }
+}
+
 //! While the setup network is open, every name leads to the device. That makes phones open the page
 static void _updateDns() {
-    const bool apOpen = _node->state.logic.apOpen;
+    const bool apOpen = _node->state.apUp;
     if (apOpen && !_dnsRunning) {
         _dns.start(DNS_PORT, "*", WiFi.softAPIP());
         _search = SEARCH_WANTED; // So that the list is ready when the page opens
+        _searchAsked = false;
     } else if (!apOpen && _dnsRunning) {
         _dns.stop();
     }
@@ -149,21 +184,28 @@ static void _updateDns() {
 }
 
 static void _updateSearch() {
-    if (_search == SEARCH_WANTED) {
-        // The chip cannot search and join at the same time
-        const local_node_mode_t mode = _node->state.logic.mode;
-        if (mode != LOCAL_NODE_TRY_SAVED && mode != LOCAL_NODE_TRY_NEW && !_node->state.newNetwork) {
+    // The chip cannot search and join at the same time
+    const local_node_mode_t mode = _node->state.logic.mode;
+    const bool joining = mode == LOCAL_NODE_TRY_SAVED || mode == LOCAL_NODE_TRY_NEW || _node->state.newNetwork;
+
+    if (_search == SEARCH_NONE) {
+        return;
+    } else if (_search == SEARCH_WANTED) {
+        if (!joining) {
             WiFi.scanNetworks(true);
             _search = SEARCH_RUNNING;
+            _searchDisturbed = false;
         }
         return;
     }
 
-    const int found = (_search == SEARCH_RUNNING) ? WiFi.scanComplete() : WIFI_SCAN_RUNNING;
+    _searchDisturbed = _searchDisturbed || joining;
+    const int found = WiFi.scanComplete();
     if (found == WIFI_SCAN_RUNNING) {
         return;
-    } else if (found < 0) {
-        _search = SEARCH_WANTED; // A try got in between
+    } else if (found < 0 || _searchDisturbed) { // Then the chip reports no networks at all
+        WiFi.scanDelete();
+        _search = SEARCH_WANTED;
         return;
     }
 
@@ -194,8 +236,9 @@ static void _updateSearch() {
 //==============================================================================
 
 static bool _isOnSetupNetwork() {
-    return _node->state.logic.apOpen
-        && local_node_web_server(_node)->client().localIP() == WiFi.softAPIP();
+    WiFiClient& client = local_node_web_server(_node)->client();
+    return _node->state.apUp && local_node_is_setup_client(client.localIP(), client.remoteIP(), 
+        WiFi.softAPIP(), WiFi.localIP(), WiFi.subnetMask());
 }
 
 //! Asks for the login if needed. Answers the request itself if it returns false
@@ -249,6 +292,7 @@ static void _handleSearch() {
         if (_search == SEARCH_NONE) {
             _search = SEARCH_WANTED;
         }
+        _searchAsked = true;
         _redirect(SETTINGS_PATH);
     }
 }
@@ -289,6 +333,9 @@ static void _handleSave() {
     const String ssid = (otherSsid.length() > 0) ? otherSsid : server->arg("ssid");
     const String wifiPassword = server->arg("wifiPassword");
     const bool tryNetwork = ssid.length() > 0 && (wifiPassword.length() > 0 || ssid != settings.ssid);
+    if (error == NULL && ssid.length() == 0 && wifiPassword.length() > 0) {
+        error = "Please choose the network that this WiFi password is for";
+    }
     if (error == NULL && tryNetwork) {
         error = local_node_check_ssid(ssid.c_str());
     }
@@ -325,7 +372,8 @@ static void _sendPage(int code, const String& error) {
     String page;
     page.reserve(5000);
     page += FPSTR(PAGE_START);
-    if ((tryingNew || searching) && error.length() == 0) { // Not while the owner corrects something
+    // Reloading deletes what is typed, so only when the owner just asked for something
+    if ((tryingNew || (searching && _searchAsked)) && error.length() == 0) {
         page += F("<meta http-equiv=\"refresh\" content=\"3;url=" SETTINGS_PATH "\">");
     }
     page += "<title>" + id + "</title></head><body><h1>" + id + "</h1>";
@@ -353,20 +401,25 @@ static void _sendPage(int code, const String& error) {
 
     // Search has its own form, so that it does not save anything
     page += "<form method=\"post\" action=\"" SEARCH_PATH "\"><input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
-    page += searching ? F("<button disabled>Searching...</button></form>") : F("<button>Search for networks</button></form>");
+    page += F("<button>Search for networks</button>");
+    page += searching ? F(" Searching...</form>") : F("</form>");
 
     // Settings
     const String url = (error.length() > 0) ? server->arg("serverUrl") : String(local_node_server_url(_node));
     const bool useServer = (error.length() > 0) ? server->hasArg("useServer") : state.settings.serverEnabled;
     page += "<form method=\"post\" action=\"" SETTINGS_PATH "\"><input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
     page += F("<h2>WiFi</h2><label for=\"s\">Network</label><select id=\"s\" name=\"ssid\">");
-    if (state.settings.ssid[0] != '\0') {
-        page += _option(state.settings.ssid, true);
+    const String chosen = (error.length() > 0) ? server->arg("ssid") : String(state.settings.ssid);
+    if (chosen.length() > 0) {
+        page += _option(chosen, true);
     } else {
         page += F("<option value=\"\">Please choose</option>");
     }
+    if (state.settings.ssid[0] != '\0' && chosen != state.settings.ssid) {
+        page += _option(state.settings.ssid, false);
+    }
     for (int i = 0; i < _numNetworks; i++) {
-        if (_networks[i] != state.settings.ssid) {
+        if (_networks[i] != state.settings.ssid && _networks[i] != chosen) {
             page += _option(_networks[i], false);
         }
     }
