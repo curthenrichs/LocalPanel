@@ -1,0 +1,393 @@
+/**
+ * @file local-node-web.cpp
+ * @author Curt Henrichs
+ * @brief Settings page of a local node
+ * @version 0.1
+ * @date 2026-12-30
+ * @copyright Copyright (c) 2026
+ * 
+ * The page works without JavaScript, because setup windows on phones can be limited.
+ */
+
+//==============================================================================
+//  Libraries
+//==============================================================================
+
+#include <Arduino.h>
+#include <DNSServer.h>
+#include <ESP8266WiFi.h>
+
+#include "./local-node-web.hpp"
+
+//==============================================================================
+//  Preprocessor Constants
+//==============================================================================
+
+#define SETTINGS_PATH                   "/settings"
+#define SEARCH_PATH                     "/settings/search"
+#define DNS_PORT                        (53)
+#define MAX_NETWORKS                    (20)
+
+//==============================================================================
+//  Data Structure Declaration
+//==============================================================================
+
+typedef enum _search {
+    SEARCH_NONE,
+    SEARCH_WANTED,              //! Starts when no network is being tried
+    SEARCH_RUNNING
+} _search_t;
+
+//==============================================================================
+//  Private Module Variables
+//==============================================================================
+
+static const char PAGE_START[] PROGMEM = R"(<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{font:16px sans-serif;max-width:26em;margin:1em auto;padding:0 1em;color:#222;background:#fff}
+label{display:block;margin:1em 0 .2em}input,select,button{font:inherit;padding:.5em;box-sizing:border-box}
+input[type=text],input[type=password],select{width:100%}button{margin-top:1em}
+h2{font-size:1.1em;margin:1.8em 0 0}.box{padding:.7em;border-radius:.3em;background:#eee}
+.error{background:#fbd5d5}.warn{background:#fdeeba}small{color:#555}</style>
+)";
+
+static local_node_t* _node = NULL;
+static DNSServer _dns;
+static bool _dnsRunning = false;
+static String _formCode;                // Proves that a form comes from our own page
+static String _message;                 // Shown once, on the next page
+static _search_t _search = SEARCH_NONE;
+static String _networks[MAX_NETWORKS];  // Strongest first
+static int _numNetworks = 0;
+
+//==============================================================================
+//  Private Function Prototypes
+//==============================================================================
+
+static void _updateDns();
+static void _updateSearch();
+static bool _isOnSetupNetwork();
+static bool _isAllowed();
+static bool _hasFormCode();
+static void _redirect(const String& location);
+static void _handleOther();
+static void _handlePage();
+static void _handleSave();
+static void _handleSearch();
+static void _sendPage(int code, const String& error);
+static String _option(const String& ssid, bool selected);
+
+//==============================================================================
+//  Public Function Implementation
+//==============================================================================
+
+void local_node_web_begin(local_node_t* node) {
+    ESP8266WebServer* server = local_node_web_server(node);
+    const bool firstTime = (_node == NULL);
+    _node = node;
+    _message = "";
+    _search = SEARCH_NONE;
+    _numNetworks = 0;
+
+    _formCode = "";
+    for (int i = 0; i < 4; i++) {
+        char part[9];
+        snprintf(part, sizeof(part), "%08x", (unsigned int)ESP.random());
+        _formCode += part;
+    }
+
+    if (firstTime) {
+        server->on("/", HTTP_GET, _handleOther);
+        server->on(SETTINGS_PATH, HTTP_GET, _handlePage);
+        server->on(SETTINGS_PATH, HTTP_POST, _handleSave);
+        server->on(SEARCH_PATH, HTTP_POST, _handleSearch);
+        server->onNotFound(_handleOther);
+        server->begin();
+    }
+}
+
+void local_node_web_update(local_node_t* node) {
+    _updateDns();
+    _updateSearch();
+    local_node_web_server(node)->handleClient();
+}
+
+String local_node_escape_html(const String& text) {
+    String safe;
+    safe.reserve(text.length());
+    for (char c : text) {
+        switch (c) {
+            case '&':  safe += F("&amp;");  break;
+            case '<':  safe += F("&lt;");   break;
+            case '>':  safe += F("&gt;");   break;
+            case '"':  safe += F("&quot;"); break;
+            case '\'': safe += F("&#39;");  break;
+            default:   safe += c;
+        }
+    }
+    return safe;
+}
+
+//==============================================================================
+//  Private Function Implementation - Background
+//==============================================================================
+
+//! While the setup network is open, every name leads to the device. That makes phones open the page
+static void _updateDns() {
+    const bool apOpen = _node->state.logic.apOpen;
+    if (apOpen && !_dnsRunning) {
+        _dns.start(DNS_PORT, "*", WiFi.softAPIP());
+        _search = SEARCH_WANTED; // So that the list is ready when the page opens
+    } else if (!apOpen && _dnsRunning) {
+        _dns.stop();
+    }
+    _dnsRunning = apOpen;
+
+    if (_dnsRunning) {
+        _dns.processNextRequest();
+    }
+}
+
+static void _updateSearch() {
+    if (_search == SEARCH_WANTED) {
+        // The chip cannot search and join at the same time
+        const local_node_mode_t mode = _node->state.logic.mode;
+        if (mode != LOCAL_NODE_TRY_SAVED && mode != LOCAL_NODE_TRY_NEW && !_node->state.newNetwork) {
+            WiFi.scanNetworks(true);
+            _search = SEARCH_RUNNING;
+        }
+        return;
+    }
+
+    const int found = (_search == SEARCH_RUNNING) ? WiFi.scanComplete() : WIFI_SCAN_RUNNING;
+    if (found == WIFI_SCAN_RUNNING) {
+        return;
+    } else if (found < 0) {
+        _search = SEARCH_WANTED; // A try got in between
+        return;
+    }
+
+    // Take the strongest one that is not in the list yet, until none is left
+    _numNetworks = 0;
+    while (_numNetworks < MAX_NETWORKS) {
+        int best = -1;
+        for (int i = 0; i < found; i++) {
+            bool known = WiFi.SSID(i).length() == 0; // Hidden networks have no name
+            for (int j = 0; j < _numNetworks; j++) {
+                known = known || _networks[j] == WiFi.SSID(i);
+            }
+            if (!known && (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best))) {
+                best = i;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        _networks[_numNetworks++] = WiFi.SSID(best);
+    }
+    WiFi.scanDelete();
+    _search = SEARCH_NONE;
+}
+
+//==============================================================================
+//  Private Function Implementation - Requests
+//==============================================================================
+
+static bool _isOnSetupNetwork() {
+    return _node->state.logic.apOpen
+        && local_node_web_server(_node)->client().localIP() == WiFi.softAPIP();
+}
+
+//! Asks for the login if needed. Answers the request itself if it returns false
+static bool _isAllowed() {
+    ESP8266WebServer* server = local_node_web_server(_node);
+    if (_isOnSetupNetwork() || server->authenticate(LOCAL_NODE_LOGIN_USER, _node->state.settings.setupPassword)) {
+        return true;
+    }
+    server->requestAuthentication(DIGEST_AUTH, _node->state.id, F("Please log in"));
+    return false;
+}
+
+//! Another website could send a form through the owner's browser, but it cannot know the code
+static bool _hasFormCode() {
+    ESP8266WebServer* server = local_node_web_server(_node);
+    if (server->arg("code") == _formCode) {
+        return true;
+    }
+    server->send(403, F("text/plain"), F("This page is out of date. Go back, reload it and try again."));
+    return false;
+}
+
+static void _redirect(const String& location) {
+    ESP8266WebServer* server = local_node_web_server(_node);
+    server->sendHeader(F("Location"), location);
+    // 303 makes the browser load the page after a form, instead of sending the form again
+    server->send(server->method() == HTTP_POST ? 303 : 302, F("text/plain"), "");
+}
+
+static void _handleOther() {
+    ESP8266WebServer* server = local_node_web_server(_node);
+    if (_isOnSetupNetwork()) {
+        _redirect(String("http://") + WiFi.softAPIP().toString() + SETTINGS_PATH);
+    } else if (server->uri() == "/") {
+        _redirect(SETTINGS_PATH);
+    } else {
+        server->send(404, F("text/plain"), F("Not found"));
+    }
+}
+
+static void _handlePage() {
+    if (_isAllowed()) {
+        _node->state.pageUsed = true;
+        _sendPage(200, "");
+    }
+}
+
+static void _handleSearch() {
+    if (_isAllowed() && _hasFormCode()) {
+        _node->state.pageUsed = true;
+        if (_search == SEARCH_NONE) {
+            _search = SEARCH_WANTED;
+        }
+        _redirect(SETTINGS_PATH);
+    }
+}
+
+//! Checks everything first, so that either all or nothing is saved
+static void _handleSave() {
+    if (!_isAllowed() || !_hasFormCode()) {
+        return;
+    }
+    _node->state.pageUsed = true;
+
+    ESP8266WebServer* server = local_node_web_server(_node);
+    local_node_settings_t settings = _node->state.settings;
+    const char* error = NULL;
+
+    // Server. An empty address, or the default itself, follows the default of the sketch
+    settings.serverEnabled = server->hasArg("useServer");
+    String url = server->arg("serverUrl");
+    url.trim();
+    if (url.length() == 0) {
+        settings.serverUrl[0] = '\0';
+    } else {
+        error = local_node_check_url(url.c_str(), settings.serverUrl, sizeof(settings.serverUrl));
+        if (error == NULL && strcmp(settings.serverUrl, _node->defaultServerUrl) == 0) {
+            settings.serverUrl[0] = '\0';
+        }
+    }
+
+    // Setup password, empty keeps the old one
+    const String setupPassword = server->arg("setupPassword");
+    if (error == NULL && setupPassword.length() > 0) {
+        error = local_node_check_setup_password(setupPassword.c_str());
+        strlcpy(settings.setupPassword, setupPassword.c_str(), sizeof(settings.setupPassword));
+    }
+
+    // Network. An empty password keeps the old one if the network stays the same
+    const String otherSsid = server->arg("otherSsid");
+    const String ssid = (otherSsid.length() > 0) ? otherSsid : server->arg("ssid");
+    const String wifiPassword = server->arg("wifiPassword");
+    const bool tryNetwork = ssid.length() > 0 && (wifiPassword.length() > 0 || ssid != settings.ssid);
+    if (error == NULL && tryNetwork) {
+        error = local_node_check_ssid(ssid.c_str());
+    }
+    if (error == NULL && tryNetwork) {
+        error = local_node_check_wifi_password(wifiPassword.c_str());
+    }
+
+    if (error != NULL) {
+        _sendPage(400, error);
+        return;
+    }
+
+    if (!local_node_change_settings(_node, &settings)) {
+        _message = F("Saving failed, please try again.");
+    } else if (!tryNetwork) {
+        _message = F("Saved.");
+    } else { // The network is only saved once it works, the status tells how that goes
+        local_node_try_network(_node, ssid.c_str(), wifiPassword.c_str());
+    }
+    _redirect(SETTINGS_PATH);
+}
+
+//==============================================================================
+//  Private Function Implementation - Page
+//==============================================================================
+
+static void _sendPage(int code, const String& error) {
+    ESP8266WebServer* server = local_node_web_server(_node);
+    const auto& state = _node->state;
+    const bool tryingNew = state.newNetwork || state.logic.mode == LOCAL_NODE_TRY_NEW;
+    const bool searching = _search != SEARCH_NONE;
+    const String id = local_node_escape_html(state.id);
+
+    String page;
+    page.reserve(5000);
+    page += FPSTR(PAGE_START);
+    if ((tryingNew || searching) && error.length() == 0) { // Not while the owner corrects something
+        page += F("<meta http-equiv=\"refresh\" content=\"3;url=" SETTINGS_PATH "\">");
+    }
+    page += "<title>" + id + "</title></head><body><h1>" + id + "</h1>";
+
+    // Status and messages
+    if (error.length() > 0) {
+        page += "<p class=\"box error\">" + local_node_escape_html(error) + ". Nothing was saved.</p>";
+    } else if (_message.length() > 0) {
+        page += "<p class=\"box\">" + local_node_escape_html(_message) + "</p>";
+        _message = "";
+    }
+    page += "<p class=\"box\">" + local_node_escape_html(local_node_status_text(_node));
+    if (local_node_is_connected(_node)) {
+        const String ip = WiFi.localIP().toString();
+        page += "<br>On your home network, this page is at <a href=\"http://" + id + ".local" SETTINGS_PATH "\">http://" + id
+            + ".local" SETTINGS_PATH "</a> or <a href=\"http://" + ip + SETTINGS_PATH "\">http://" + ip + SETTINGS_PATH
+            + "</a>. User: " LOCAL_NODE_LOGIN_USER;
+    } else if (tryingNew) {
+        page += F("<br>This takes up to 20 seconds. Your phone may leave this network for a moment.");
+    }
+    page += F("</p>");
+    if (strcmp(state.settings.setupPassword, LOCAL_NODE_DEFAULT_SETUP_PASSWORD) == 0) {
+        page += F("<p class=\"box warn\">Set your own setup password below. Everyone can look up the one this device came with.</p>");
+    }
+
+    // Search has its own form, so that it does not save anything
+    page += "<form method=\"post\" action=\"" SEARCH_PATH "\"><input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
+    page += searching ? F("<button disabled>Searching...</button></form>") : F("<button>Search for networks</button></form>");
+
+    // Settings
+    const String url = (error.length() > 0) ? server->arg("serverUrl") : String(local_node_server_url(_node));
+    const bool useServer = (error.length() > 0) ? server->hasArg("useServer") : state.settings.serverEnabled;
+    page += "<form method=\"post\" action=\"" SETTINGS_PATH "\"><input type=\"hidden\" name=\"code\" value=\"" + _formCode + "\">";
+    page += F("<h2>WiFi</h2><label for=\"s\">Network</label><select id=\"s\" name=\"ssid\">");
+    if (state.settings.ssid[0] != '\0') {
+        page += _option(state.settings.ssid, true);
+    } else {
+        page += F("<option value=\"\">Please choose</option>");
+    }
+    for (int i = 0; i < _numNetworks; i++) {
+        if (_networks[i] != state.settings.ssid) {
+            page += _option(_networks[i], false);
+        }
+    }
+    page += F("</select><label for=\"o\">Or type a name, for hidden networks</label><input type=\"text\" id=\"o\" name=\"otherSsid\" value=\"");
+    page += (error.length() > 0) ? local_node_escape_html(server->arg("otherSsid")) : String();
+    page += F("\"><label for=\"w\">WiFi password</label><input type=\"password\" id=\"w\" name=\"wifiPassword\" autocomplete=\"off\">"
+        "<small>Leave empty to keep the network as it is, or for an open network.</small>"
+        "<h2>Server</h2><label><input type=\"checkbox\" name=\"useServer\"");
+    page += useServer ? F(" checked") : F("");
+    page += F("> Use a server</label><label for=\"u\">Address</label><input type=\"text\" id=\"u\" name=\"serverUrl\" value=\"");
+    page += local_node_escape_html(url);
+    page += F("\"><h2>Setup password</h2><label for=\"p\">New password</label>"
+        "<input type=\"password\" id=\"p\" name=\"setupPassword\" autocomplete=\"new-password\">"
+        "<small>For this page and the setup network. Leave empty to keep it.</small><br><button>Save</button></form></body></html>");
+
+    server->sendHeader(F("Cache-Control"), F("no-store"));
+    server->sendHeader(F("X-Frame-Options"), F("DENY"));
+    server->send(code, F("text/html"), page);
+}
+
+static String _option(const String& ssid, bool selected) {
+    const String safe = local_node_escape_html(ssid);
+    return "<option value=\"" + safe + "\"" + (selected ? " selected" : "") + ">" + safe + "</option>";
+}

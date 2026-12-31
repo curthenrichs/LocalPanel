@@ -85,6 +85,12 @@ void local_node_reset(local_node_t* node);
 ESP8266WebServer* local_node_web_server(local_node_t* node);
 
 /**
+ * @brief Saves changed settings. Tells the sketch if the server changed. A change of the network is
+ *  only used after a restart, see local_node_try_network
+ * @return false if saving failed, nothing is changed then
+ */
+bool local_node_change_settings(local_node_t* node, const local_node_settings_t* settings);
+/**
  * @brief Tries another network. It is saved if it works, otherwise the old one is used again
  */
 void local_node_try_network(local_node_t* node, const char* ssid, const char* password);

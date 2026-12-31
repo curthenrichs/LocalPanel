@@ -18,6 +18,7 @@
 #include <ESP8266mDNS.h>
 
 #include "./local-node.hpp"
+#include "./local-node-web.hpp"
 
 //==============================================================================
 //  Preprocessor Constants
@@ -74,6 +75,8 @@ void local_node_begin(local_node_t* node, unsigned long now) {
 
     WiFi.mode(WIFI_STA);
     WiFi.hostname(node->state.id);
+
+    local_node_web_begin(node);
 }
 
 void local_node_update(local_node_t* node, unsigned long now) {
@@ -123,6 +126,8 @@ void local_node_update(local_node_t* node, unsigned long now) {
     if (state.logic.mode == LOCAL_NODE_CONNECTED) {
         MDNS.update();
     }
+
+    local_node_web_update(node);
 }
 
 bool local_node_is_connected(local_node_t* node) {
@@ -151,6 +156,21 @@ void local_node_reset(local_node_t* node) {
 ESP8266WebServer* local_node_web_server(local_node_t* node) {
     (void)node;
     return &_server;
+}
+
+bool local_node_change_settings(local_node_t* node, const local_node_settings_t* settings) {
+    if (!local_node_settings_save(settings)) {
+        return false;
+    }
+
+    const String oldUrl = local_node_server_url(node);
+    const bool wasEnabled = local_node_server_enabled(node);
+    node->state.settings = *settings;
+    if (node->hooks.serverChangedCb != NULL
+            && (oldUrl != local_node_server_url(node) || wasEnabled != local_node_server_enabled(node))) {
+        node->hooks.serverChangedCb(node);
+    }
+    return true;
 }
 
 void local_node_try_network(local_node_t* node, const char* ssid, const char* password) {
