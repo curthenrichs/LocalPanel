@@ -1,0 +1,99 @@
+/**
+ * @file local-node.hpp
+ * @author Curt Henrichs
+ * @brief Local Node - joins WiFi in the background and opens a setup network when needed
+ * @version 0.1
+ * @date 2026-12-30
+ * @copyright Copyright (c) 2026
+ */
+
+#ifndef LOCAL_NODE_HPP
+#define LOCAL_NODE_HPP
+
+//==============================================================================
+//  Libraries
+//==============================================================================
+
+#include <ESP8266WebServer.h>
+
+#include "./local-node-settings.hpp"
+#include "./local-node-logic.hpp"
+
+//==============================================================================
+//  Public Data Structure Declaration
+//==============================================================================
+
+/**
+ * One device. Only one per sketch, because there is only one WiFi
+ */
+typedef struct _local_node {
+
+    /**
+     * Set these before local_node_begin
+     */
+    const char* name = "esp8266";       //! Kind of device, e.g. "grow-light". Letters, digits and hyphens
+    const char* defaultServerUrl = "";  //! Used until the owner sets another address
+
+    /**
+     * Called from local_node_update. Set to NULL if not used
+     */
+    struct _local_node_hooks {
+        void (*connectedCb)(struct _local_node* node) = NULL;       //! Joined the home network
+        void (*serverChangedCb)(struct _local_node* node) = NULL;   //! Address or on/off changed
+    } hooks;
+
+    /**
+     * Used by the library
+     */
+    struct _local_node_state {
+        local_node_settings_t settings;
+        local_node_logic_t logic;
+        char id[33] = "";               //! Name plus end of the chip id
+        char newSsid[33] = "";          //! Network from the settings page
+        char newPassword[65] = "";
+        bool newNetwork = false;        //! Try it with the next update
+        bool pageUsed = false;          //! Since the last update
+        String newResult;               //! Why the new network did not work
+        String statusText;
+    } state;
+} local_node_t;
+
+//==============================================================================
+//  Public Function Prototypes
+//==============================================================================
+
+/**
+ * @brief Loads the settings and starts WiFi. Does not wait for the network
+ */
+void local_node_begin(local_node_t* node, unsigned long now);
+/**
+ * @brief Call in every loop(). Does not wait for the network
+ */
+void local_node_update(local_node_t* node, unsigned long now);
+
+//! True while on the home network
+bool local_node_is_connected(local_node_t* node);
+//! True if the owner wants the device to use a server
+bool local_node_server_enabled(local_node_t* node);
+//! Server address, "http://host:port". The pointer stays valid
+const char* local_node_server_url(local_node_t* node);
+//! Name on the network, e.g. "grow-light-a1b2"
+const char* local_node_id(local_node_t* node);
+//! Deletes all settings and restarts, e.g. for a reset button
+void local_node_reset(local_node_t* node);
+//! To add pages
+ESP8266WebServer* local_node_web_server(local_node_t* node);
+
+/**
+ * @brief Tries another network. It is saved if it works, otherwise the old one is used again
+ */
+void local_node_try_network(local_node_t* node, const char* ssid, const char* password);
+/**
+ * @brief Describes the connection for the owner. Contains the network name, so escape it in a page
+ * @return text, valid until the next call
+ */
+const char* local_node_status_text(local_node_t* node);
+
+//==============================================================================
+
+#endif /*LOCAL_NODE_HPP*/

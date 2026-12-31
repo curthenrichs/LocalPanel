@@ -179,7 +179,7 @@ const char* local_node_status_text(local_node_t* node); // "Not connected", "Try
     The stored settings did not change.
   - The setup network needs its password: `softap_get_config` reports WPA2, the id as name and the right password length.
 - [ ] **Step 2: Run them, expect failures.**
-- [ ] **Step 3: Implement.** `WiFi.persistent(false)` and `setAutoReconnect(false)`, because the logic decides. Use
+- [ ] **Step 3: Implement.** `WiFi.persistent(false)`. `setAutoReconnect(true)`, so that the chip repeats a failed attempt within one try. Use
   `WIFI_AP_STA` only while the setup network is open. Start `.local` names after each join. Names longer than 27 characters
   are cut so that the id fits into 32.
 - [ ] **Step 4: Run all tests, expect** `failed=0`.
@@ -213,6 +213,8 @@ const char* local_node_status_text(local_node_t* node); // "Not connected", "Try
   - A valid server address together with a 7 character setup password: neither is saved.
   - A new setup password works for the login at once, the old one gives 401. The test sets the old one again at the end.
   - Switching "Use a server" off and on is kept.
+  - Last test, over the serial port: `reset` while connected, then the setup network is open and the network is forgotten.
+    This once failed in Task 3, and the tests on the board cannot restart it.
   - Unknown path: 404. While the default password is set, the page asks to change it.
   - On the board: `local_node_escape_html("<b>\"&'")` gives `&lt;b&gt;&quot;&amp;&#39;`.
 - [ ] **Step 2: Run them, expect failures.**
@@ -229,7 +231,8 @@ const char* local_node_status_text(local_node_t* node); // "Not connected", "Try
 - Create: `README.md`, `CLAUDE.md`, `local_node_tests/README.md`
 
 - [ ] **Step 1: Measure** with the demo sketch: longest pause while joining, with no network in range, during a search, while
-  loading the page 20 times, and while saving. Expected: below 100 ms each. A higher value is reported to the owner with
+  loading the page 20 times, and while saving. Known from Task 3: about 0.9 s once per join, inside the chip's own WiFi
+  code. Tickets 4 and 5 must check that this cannot make a button press too long. Expected: below 100 ms each. A higher value is reported to the owner with
   its cause, not hidden.
 - [ ] **Step 2: Write the documents.** README: use, screen, default password and why to change it, known limits.
   CLAUDE.md: the working rules of the other repos, files, wait times, how to test.

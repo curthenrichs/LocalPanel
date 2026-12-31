@@ -29,6 +29,7 @@ extern "C" {
 #define SETTINGS_MAGIC                  (0x444E4F4CUL)  // "LOND"
 #define SETTINGS_VERSION                (1)             // Raise when local_node_settings_t changes
 #define MAX_PORT                        (65535L)
+#define ERASE_TIMEOUT                   (2000UL)        // ms
 
 //==============================================================================
 //  Data Structure Declaration
@@ -104,8 +105,18 @@ void local_node_settings_erase() {
 
     struct station_config config;
     memset(&config, 0, sizeof(config));
-    WiFi.enableSTA(true); // Otherwise the chip refuses the next call
+    WiFi.enableSTA(true); // Otherwise the chip refuses the next calls
+    wifi_station_disconnect();
     wifi_station_set_config(&config);
+
+    // While connected, the chip only forgets the network a moment later
+    unsigned long start = millis();
+    while (millis() - start < ERASE_TIMEOUT) {
+        if (wifi_station_get_config_default(&config) && config.ssid[0] == '\0') {
+            break;
+        }
+        delay(10);
+    }
 }
 
 //==============================================================================

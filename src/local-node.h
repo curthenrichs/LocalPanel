@@ -12,6 +12,6 @@
 #ifndef LOCAL_NODE_H
 #define LOCAL_NODE_H
 
-#include "./local-node-settings.hpp"
+#include "./local-node.hpp"
 
 #endif /*LOCAL_NODE_H*/

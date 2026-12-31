@@ -62,7 +62,8 @@ bool local_node_settings_load(local_node_settings_t* settings);
  */
 bool local_node_settings_save(const local_node_settings_t* settings);
 /**
- * @brief Deletes the settings and the network that the chip itself remembers. Restart afterwards
+ * @brief Deletes the settings and the network that the chip itself remembers. Disconnects from WiFi
+ *  and can take a moment. Restart afterwards
  */
 void local_node_settings_erase();
 
