@@ -17,6 +17,7 @@
 #include <DNSServer.h>
 #include <ESP8266WiFi.h>
 #include <Ticker.h>
+#include <memory>
 
 extern "C" {
 #include <user_interface.h>
@@ -303,7 +304,8 @@ static void _handleSave() {
     _node->state.pageUsed = true;
 
     ESP8266WebServer* server = local_node_web_server(_node);
-    local_node_settings_t settings = _node->state.settings;
+    std::unique_ptr<local_node_settings_t> copy(new local_node_settings_t(_node->state.settings)); // Too big for the stack
+    local_node_settings_t& settings = *copy;
     const char* error = NULL;
 
     // Server. An empty address, or the default itself, follows the default of the sketch
@@ -317,6 +319,26 @@ static void _handleSave() {
         if (error == NULL && strcmp(settings.serverUrl, _node->defaultServerUrl) == 0) {
             settings.serverUrl[0] = '\0';
         }
+    }
+
+    // Serial number, key and time zone. The first and last can be the default, an empty key keeps the old one
+    String serial = server->arg("serial");
+    serial.trim();
+    if (error == NULL && server->hasArg("serial")) {
+        const bool isDefault = serial.length() == 0 || serial == _node->defaultSerial;
+        error = isDefault ? NULL : local_node_check_serial(serial.c_str());
+        strlcpy(settings.serial, isDefault ? "" : serial.c_str(), sizeof(settings.serial));
+    }
+    String key = server->arg("key");
+    key.trim();
+    if (error == NULL && key.length() > 0) {
+        error = local_node_check_key(key.c_str());
+        strlcpy(settings.key, key.c_str(), sizeof(settings.key));
+    }
+    const String timezone = server->arg("timezone");
+    if (error == NULL && server->hasArg("timezone")) {
+        error = local_node_check_timezone(timezone.c_str());
+        strlcpy(settings.timezone, (timezone == _node->defaultTimezone) ? "" : timezone.c_str(), sizeof(settings.timezone));
     }
 
     // Setup password, empty keeps the old one
@@ -373,7 +395,7 @@ static void _sendPage(int code, const String& error) {
         head = F("<meta http-equiv=\"refresh\" content=\"3;url=" SETTINGS_PATH "\">");
     }
     String page = local_node_web_page_start(head);
-    page.reserve(5000);
+    page.reserve(6500);
     if (_node->numControls > 0) {
         page += F("<p><a href=\"/\">Controls</a></p>");
     }
@@ -431,7 +453,18 @@ static void _sendPage(int code, const String& error) {
     page += useServer ? F(" checked") : F("");
     page += F("> Use a server</label><label for=\"u\">Address</label><input type=\"text\" id=\"u\" name=\"serverUrl\" value=\"");
     page += local_node_escape_html(url);
-    page += F("\"><h2>Setup password</h2><label for=\"p\">New password</label>"
+    page += F("\"><label for=\"n\">Serial number</label><input type=\"text\" id=\"n\" name=\"serial\" value=\"");
+    page += local_node_escape_html((error.length() > 0) ? server->arg("serial") : String(local_node_serial(_node)));
+    page += F("\"><label for=\"k\">New key</label><input type=\"password\" id=\"k\" name=\"key\" autocomplete=\"off\"><small>");
+    page += (state.settings.key[0] != '\0') ? F("A key is saved.") : F("The default key is in use.");
+    page += F(" Leave empty to keep it.</small><h2>Time zone</h2><select name=\"timezone\" aria-label=\"Time zone\">");
+    const String timezone = (error.length() > 0 && server->hasArg("timezone")) ? server->arg("timezone") 
+        : String(state.settings.timezone[0] != '\0' ? state.settings.timezone : _node->defaultTimezone);
+    for (int i = 0; i < LOCAL_NODE_NUM_TIMEZONES; i++) {
+        page += String("<option value=\"") + LOCAL_NODE_TIMEZONES[i].rule + "\"" 
+            + (timezone == LOCAL_NODE_TIMEZONES[i].rule ? " selected>" : ">") + LOCAL_NODE_TIMEZONES[i].name + "</option>";
+    }
+    page += F("</select><h2>Setup password</h2><label for=\"p\">New password</label>"
         "<input type=\"password\" id=\"p\" name=\"setupPassword\" autocomplete=\"new-password\">"
         "<small>For this page and the setup network. Leave empty to keep it.</small><br><button>Save</button></form></body></html>");
 

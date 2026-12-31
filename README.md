@@ -4,7 +4,7 @@ Arduino library (`local-node`) that takes care of WiFi for ESP8266 devices:
 
 - The sketch runs at once and joins WiFi in the background. Without WiFi, the device still works.
 - WiFi is set up from a phone. The device opens its own setup network when it needs one.
-- A settings page for WiFi, a server address and the setup password, also on the home network.
+- A settings page for WiFi, server address, serial number, key, time zone and setup password, also on the home network.
 - A page and a small API to control the device. The sketch only lists what can be controlled.
 
 The library knows nothing about the server or its protocol. It only keeps the address for the sketch.
@@ -61,6 +61,9 @@ void loop() {
 | `local_node_is_connected(&node)` | On the home network? |
 | `local_node_server_enabled(&node)` | Does the owner want to use a server? |
 | `local_node_server_url(&node)` | `http://host` or `http://host:port`. The pointer stays valid and always shows the address in use |
+| `local_node_serial(&node)`, `local_node_key(&node)` | For the server, from the settings or `node.defaultSerial` and `node.defaultKey` |
+| `local_node_local_time(&tm)` | Local time. `false` until the time is known, which needs the internet after each start |
+| `local_node_data_save(&x, sizeof(x))`, `..._load` | Keeps up to 64 bytes of the sketch. Writes only if changed, but do not save every second |
 | `local_node_id(&node)` | Name on the network, for example `grow-light-a1b2` |
 | `local_node_reset(&node)` | Deletes all settings and restarts. Give the owner a way to do this |
 | `local_node_web_server(&node)` | The web server on port 80, to add pages |
@@ -72,6 +75,7 @@ static const local_node_control_t CONTROLS[] = {
     // name       label         type               options       get       set
     {"power",     "Power",      LOCAL_NODE_CHOICE, "on,off",     getPower, setPower},
     {"off_after", "Off in (h)", LOCAL_NODE_NUMBER, "0,24",       getHours, setHours},
+    {"start",     "Start",      LOCAL_NODE_TIME,   NULL,         getStart, setStart},  // "07:00"
     {"runtime",   "Runtime",    LOCAL_NODE_TEXT,   NULL,         getTime,  NULL},
     {"home",      "Home",       LOCAL_NODE_BUTTON, NULL,         NULL,     goHome},
 };
@@ -95,6 +99,8 @@ Both answer with `{"id":"grow-light-a1b2","state":{"power":"on","off_after":"0"}
 be set at once, separated by `&`. If one is wrong, none is set and the answer is `{"error":"..."}` with status 400.
 
 ### Limits
+
+The time zone is US Pacific unless `node.defaultTimezone` or the owner sets another one from the list.
 
 Only one node per sketch. Do not use WiFiManager next to it, and do not use `EEPROM` for anything else. A network that
 WiFiManager saved is used as long as there are no other settings.

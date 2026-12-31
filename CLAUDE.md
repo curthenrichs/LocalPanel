@@ -33,8 +33,13 @@ test sketches here.
 
 ## Behaviour to know
 
-- Raise `SETTINGS_VERSION` when `local_node_settings_t` changes. Old settings are then dropped, so the owner has to set up
-  the device again.
+- Raise `SETTINGS_VERSION` when `local_node_settings_t` changes, and take over the old version as `_loadVersion1` does.
+  Otherwise the owner has to set up the device again.
+- Settings and the data of the sketch share one flash sector. Always open `EEPROM` with `EEPROM_SIZE`, saving erases
+  whatever is behind the opened part.
+- The stack has only 4 KB, and the settings take about 0.5 KB. Do not make copies of them, or of `local_node_t`, on the stack.
+- The time comes from the time service of the core, which runs in the background and repeats every hour.
+- The key is shown nowhere. The page only says whether one is saved.
 - An empty `serverUrl` means the default of the sketch.
 - `WiFi.persistent(false)`: the chip's own copy of the network is only read, for devices that used WiFiManager.
   `local_node_settings_erase()` clears it too, and must wait for it: the chip forgets a network in use only a moment later.

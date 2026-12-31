@@ -82,6 +82,11 @@ bool local_node_control_accepts(const local_node_control_t& control, const Strin
         }
         return false;
 
+    } else if (control.type == LOCAL_NODE_TIME) {
+        return value.length() == 5 && isdigit((unsigned char)value[0]) && isdigit((unsigned char)value[1]) 
+            && value[2] == ':' && isdigit((unsigned char)value[3]) && isdigit((unsigned char)value[4])
+            && value.substring(0, 2).toInt() < 24 && value.substring(3).toInt() < 60;
+
     } else if (control.type == LOCAL_NODE_NUMBER) {
         bool digits = false;
         int dots = 0;
@@ -143,6 +148,8 @@ static void _handlePage() {
                 const String highest = _nextOption(&options);
                 page += "<input type=\"number\" step=\"any\" required name=" + name + " aria-label=\"" + label + "\" min=\"" 
                     + lowest + "\" max=\"" + highest + "\"> <button>Set</button>";
+            } else if (control.type == LOCAL_NODE_TIME) {
+                page += "<input type=\"time\" required name=" + name + " aria-label=\"" + label + "\"> <button>Set</button>";
             }
         }
         page += "</form>";

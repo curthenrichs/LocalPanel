@@ -28,6 +28,14 @@
 #define LOCAL_NODE_DEFAULT_SETUP_PASSWORD           "purple-octopus-42"
 #endif
 
+//! Time zone until the owner or the sketch sets another one, must be in the list
+#ifndef LOCAL_NODE_DEFAULT_TIMEZONE
+#define LOCAL_NODE_DEFAULT_TIMEZONE                 "PST8PDT,M3.2.0,M11.1.0"
+#endif
+
+//! Space for the sketch's own values
+#define LOCAL_NODE_DATA_SIZE                        (64)
+
 //==============================================================================
 //  Public Data Structure Declaration
 //==============================================================================
@@ -41,7 +49,21 @@ typedef struct _local_node_settings {
     char setupPassword[64] = LOCAL_NODE_DEFAULT_SETUP_PASSWORD;
     char serverUrl[129] = "";       //! Empty for the default of the sketch
     bool serverEnabled = true;
+    char serial[33] = "";           //! Serial number for the server, empty for the default of the sketch
+    char key[65] = "";              //! Key for the server, empty for the default of the sketch
+    char timezone[49] = "";         //! From the list of time zones, empty for the default of the sketch
 } local_node_settings_t;
+
+/**
+ * Entry in the list of time zones
+ */
+typedef struct _local_node_timezone {
+    const char* name;               //! For the owner
+    const char* rule;               //! As POSIX TZ, contains the rules for daylight saving
+} local_node_timezone_t;
+
+extern const local_node_timezone_t LOCAL_NODE_TIMEZONES[];
+extern const int LOCAL_NODE_NUM_TIMEZONES;
 
 //==============================================================================
 //  Public Function Prototypes
@@ -68,6 +90,19 @@ bool local_node_settings_save(const local_node_settings_t* settings);
 void local_node_settings_erase();
 
 /**
+ * @brief Keeps up to LOCAL_NODE_DATA_SIZE bytes for the sketch. Only writes to the flash if something changed
+ * 
+ * @return false if it is too long or writing failed
+ */
+bool local_node_data_save(const void* data, size_t size);
+/**
+ * @brief Reads what local_node_data_save kept
+ * 
+ * @return false if nothing is saved, it is damaged or has another size. The data is unchanged then
+ */
+bool local_node_data_load(void* data, size_t size);
+
+/**
  * @brief Checks and tidies up a server address
  * 
  * @param input as typed, "http://" may be missing
@@ -82,6 +117,9 @@ const char* local_node_check_url(const char* input, char* output, size_t outputS
 const char* local_node_check_ssid(const char* ssid);
 const char* local_node_check_wifi_password(const char* password);
 const char* local_node_check_setup_password(const char* password);
+const char* local_node_check_serial(const char* serial);
+const char* local_node_check_key(const char* key);
+const char* local_node_check_timezone(const char* rule);
 
 //==============================================================================
 

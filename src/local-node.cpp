@@ -16,6 +16,7 @@
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
+#include <new>
 
 #include "./local-node.hpp"
 #include "./local-node-web.hpp"
@@ -25,6 +26,9 @@
 //==============================================================================
 
 #define HTTP_PORT                       (80)
+#define NEW_NETWORK_DELAY               (500UL)     // ms
+#define TIME_SERVER                     "pool.ntp.org"
+#define FIRST_VALID_TIME                (1767225600L)   // 2026, the clock starts in 1970
 #define MAX_NAME_LENGTH                 (27)    // Leaves room for "-a1b2" in 32 characters
 #define AP_RETRY_TIME                   (10000UL)   // After the setup network could not be opened (ms)
 #define RESULT_TIME                     (600000UL)  // How long the problem with a new network is shown (ms)
@@ -47,7 +51,8 @@ static void _makeId(local_node_t* node);
 static void _startTry(const char* ssid, const char* password);
 static String _describeFailure(int reason, const char* ssid);
 static void _openAp(local_node_t* node, unsigned long now);
-static void _useServerUrl(local_node_t* node);
+static void _useSettings(local_node_t* node);
+static const char* _timezoneRule(local_node_t* node);
 static void _startLocalName(local_node_t* node);
 
 //==============================================================================
@@ -55,11 +60,14 @@ static void _startLocalName(local_node_t* node);
 //==============================================================================
 
 void local_node_begin(local_node_t* node, unsigned long now) {
-    node->state = local_node_t::_local_node_state();
+    // Start over in place, a copy would need a quarter of the stack
+    typedef local_node_t::_local_node_state state_t;
+    node->state.~state_t();
+    new (&node->state) state_t();
     local_node_settings_load(&node->state.settings);
     local_node_logic_begin(&node->state.logic, now);
     _makeId(node);
-    _useServerUrl(node);
+    _useSettings(node);
 
     // Settings are kept by this library, not by the chip
     WiFi.persistent(false);
@@ -90,9 +98,10 @@ void local_node_update(local_node_t* node, unsigned long now) {
     local_node_inputs_t in;
     in.connected = _gotIp && WiFi.status() == WL_CONNECTED;
     in.hasNetwork = state.settings.ssid[0] != '\0';
-    in.newNetwork = state.newNetwork;
+    // Joining it ends the current connection, so let the answer to the browser out first
+    in.newNetwork = state.newNetwork && (millis() - state.newNetworkTime) >= NEW_NETWORK_DELAY;
     in.pageUsed = state.pageUsed;
-    state.newNetwork = false;
+    state.newNetwork = state.newNetwork && !in.newNetwork;
     state.pageUsed = false;
 
     const bool wasConnected = (state.logic.mode == LOCAL_NODE_CONNECTED);
@@ -132,6 +141,7 @@ void local_node_update(local_node_t* node, unsigned long now) {
 
     if (!wasConnected && state.logic.mode == LOCAL_NODE_CONNECTED) {
         _startLocalName(node);
+        configTime(_timezoneRule(node), TIME_SERVER); // Runs in the background, repeats every hour
         if (node->hooks.connectedCb != NULL) {
             node->hooks.connectedCb(node);
         }
@@ -153,6 +163,23 @@ bool local_node_server_enabled(local_node_t* node) {
 
 const char* local_node_server_url(local_node_t* node) {
     return node->state.serverUrl;
+}
+
+const char* local_node_serial(local_node_t* node) {
+    return node->state.serial;
+}
+
+const char* local_node_key(local_node_t* node) {
+    return node->state.key;
+}
+
+bool local_node_local_time(struct tm* local) {
+    const time_t now = time(NULL);
+    if (now < FIRST_VALID_TIME) {
+        return false;
+    }
+    localtime_r(&now, local);
+    return true;
 }
 
 const char* local_node_id(local_node_t* node) {
@@ -177,10 +204,13 @@ bool local_node_change_settings(local_node_t* node, const local_node_settings_t*
 
     const String oldUrl = local_node_server_url(node);
     const bool wasEnabled = local_node_server_enabled(node);
+    const String oldSerial = local_node_serial(node);
+    const String oldKey = local_node_key(node);
     node->state.settings = *settings;
-    _useServerUrl(node);
+    _useSettings(node);
     if (node->hooks.serverChangedCb != NULL
-            && (oldUrl != local_node_server_url(node) || wasEnabled != local_node_server_enabled(node))) {
+            && (oldUrl != local_node_server_url(node) || wasEnabled != local_node_server_enabled(node)
+                || oldSerial != local_node_serial(node) || oldKey != local_node_key(node))) {
         node->hooks.serverChangedCb(node);
     }
     return true;
@@ -191,6 +221,7 @@ void local_node_try_network(local_node_t* node, const char* ssid, const char* pa
     strlcpy(node->state.newPassword, password, sizeof(node->state.newPassword));
     node->state.newResult = "";
     node->state.newNetwork = true;
+    node->state.newNetworkTime = millis();
 }
 
 const char* local_node_status_text(local_node_t* node) {
@@ -260,9 +291,19 @@ static void _openAp(local_node_t* node, unsigned long now) {
     node->state.apUp = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(node->state.id, node->state.settings.setupPassword);
 }
 
-static void _useServerUrl(local_node_t* node) {
-    const char* url = node->state.settings.serverUrl;
-    strlcpy(node->state.serverUrl, (url[0] != '\0') ? url : node->defaultServerUrl, sizeof(node->state.serverUrl));
+//! Takes the defaults of the sketch for everything that is not set
+static void _useSettings(local_node_t* node) {
+    auto& state = node->state;
+    const local_node_settings_t& s = state.settings;
+    strlcpy(state.serverUrl, (s.serverUrl[0] != '\0') ? s.serverUrl : node->defaultServerUrl, sizeof(state.serverUrl));
+    strlcpy(state.serial, (s.serial[0] != '\0') ? s.serial : node->defaultSerial, sizeof(state.serial));
+    strlcpy(state.key, (s.key[0] != '\0') ? s.key : node->defaultKey, sizeof(state.key));
+    setTZ(_timezoneRule(node));
+}
+
+static const char* _timezoneRule(local_node_t* node) {
+    const char* timezone = node->state.settings.timezone;
+    return (timezone[0] != '\0') ? timezone : node->defaultTimezone;
 }
 
 //! Makes the device reachable as <id>.local

@@ -23,6 +23,7 @@
 typedef enum _local_node_control_type {
     LOCAL_NODE_CHOICE,          //! Row of buttons, options are the values: "on,off"
     LOCAL_NODE_NUMBER,          //! Field, options are lowest and highest value: "0,24"
+    LOCAL_NODE_TIME,            //! Time of day, "07:00", no options
     LOCAL_NODE_BUTTON,          //! One button, no options and no get
     LOCAL_NODE_TEXT             //! Only shown, no options and no set
 } local_node_control_type_t;
