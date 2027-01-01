@@ -1,12 +1,12 @@
 /**
- * @file local-node.cpp
+ * @file local-panel.cpp
  * @author Curt Henrichs
- * @brief Local Node - joins WiFi in the background and opens a setup network when needed
+ * @brief LocalPanel - joins WiFi in the background and opens a setup network when needed
  * @version 0.1
  * @date 2026-12-30
  * @copyright Copyright (c) 2026
  * 
- * Carries out what local-node-logic decides.
+ * Carries out what local-panel-logic decides.
  */
 
 //==============================================================================
@@ -18,8 +18,8 @@
 #include <ESP8266mDNS.h>
 #include <new>
 
-#include "./local-node.hpp"
-#include "./local-node-web.hpp"
+#include "./local-panel.hpp"
+#include "./local-panel-web.hpp"
 
 //==============================================================================
 //  Preprocessor Constants
@@ -47,27 +47,27 @@ static volatile int _failReason = 0;    // Last failure (WiFiDisconnectReason), 
 //  Private Function Prototypes
 //==============================================================================
 
-static void _makeId(local_node_t* node);
+static void _makeId(local_panel_t* panel);
 static void _startTry(const char* ssid, const char* password);
 static String _describeFailure(int reason, const char* ssid);
-static void _openAp(local_node_t* node, unsigned long now);
-static void _useSettings(local_node_t* node);
-static const char* _timezoneRule(local_node_t* node);
-static void _startLocalName(local_node_t* node);
+static void _openAp(local_panel_t* panel, unsigned long now);
+static void _useSettings(local_panel_t* panel);
+static const char* _timezoneRule(local_panel_t* panel);
+static void _startLocalName(local_panel_t* panel);
 
 //==============================================================================
 //  Public Function Implementation
 //==============================================================================
 
-void local_node_begin(local_node_t* node, unsigned long now) {
+void local_panel_begin(local_panel_t* panel, unsigned long now) {
     // Start over in place, a copy would need a quarter of the stack
-    typedef local_node_t::_local_node_state state_t;
-    node->state.~state_t();
-    new (&node->state) state_t();
-    local_node_settings_load(&node->state.settings);
-    local_node_logic_begin(&node->state.logic, now);
-    _makeId(node);
-    _useSettings(node);
+    typedef local_panel_t::_local_panel_state state_t;
+    panel->state.~state_t();
+    new (&panel->state) state_t();
+    local_panel_settings_load(&panel->state.settings);
+    local_panel_logic_begin(&panel->state.logic, now);
+    _makeId(panel);
+    _useSettings(panel);
 
     // Settings are kept by this library, not by the chip
     WiFi.persistent(false);
@@ -86,16 +86,16 @@ void local_node_begin(local_node_t* node, unsigned long now) {
     });
 
     WiFi.mode(WIFI_STA);
-    WiFi.hostname(node->state.id);
+    WiFi.hostname(panel->state.id);
 
-    local_node_web_begin(node);
-    local_node_dashboard_begin(node);
+    local_panel_web_begin(panel);
+    local_panel_dashboard_begin(panel);
 }
 
-void local_node_update(local_node_t* node, unsigned long now) {
-    auto& state = node->state;
+void local_panel_update(local_panel_t* panel, unsigned long now) {
+    auto& state = panel->state;
 
-    local_node_inputs_t in;
+    local_panel_inputs_t in;
     in.connected = _gotIp && WiFi.status() == WL_CONNECTED;
     in.hasNetwork = state.settings.ssid[0] != '\0';
     // Joining it ends the current connection, so let the answer to the browser out first
@@ -104,8 +104,8 @@ void local_node_update(local_node_t* node, unsigned long now) {
     state.newNetwork = state.newNetwork && !in.newNetwork;
     state.pageUsed = false;
 
-    const bool wasConnected = (state.logic.mode == LOCAL_NODE_CONNECTED);
-    const local_node_actions_t actions = local_node_logic_step(&state.logic, &in, now);
+    const bool wasConnected = (state.logic.mode == LOCAL_PANEL_CONNECTED);
+    const local_panel_actions_t actions = local_panel_logic_step(&state.logic, &in, now);
 
     if (actions.stopTry) {
         WiFi.disconnect();
@@ -119,7 +119,7 @@ void local_node_update(local_node_t* node, unsigned long now) {
     if (actions.saveNew) {
         strlcpy(state.settings.ssid, state.newSsid, sizeof(state.settings.ssid));
         strlcpy(state.settings.wifiPassword, state.newPassword, sizeof(state.settings.wifiPassword));
-        if (!local_node_settings_save(&state.settings)) {
+        if (!local_panel_settings_save(&state.settings)) {
             state.newResult = String(state.newSsid) + " works, but could not be saved";
             state.newResultTime = now;
         }
@@ -131,7 +131,7 @@ void local_node_update(local_node_t* node, unsigned long now) {
         _startTry(state.newSsid, state.newPassword);
     }
     if (actions.openAp || (state.logic.apOpen && !state.apUp && (now - state.apTime) >= AP_RETRY_TIME)) {
-        _openAp(node, now);
+        _openAp(panel, now);
     }
     if (actions.closeAp) {
         WiFi.softAPdisconnect(true);
@@ -139,41 +139,41 @@ void local_node_update(local_node_t* node, unsigned long now) {
         state.apUp = false;
     }
 
-    if (!wasConnected && state.logic.mode == LOCAL_NODE_CONNECTED) {
-        _startLocalName(node);
-        configTime(_timezoneRule(node), TIME_SERVER); // Runs in the background, repeats every hour
-        if (node->hooks.connectedCb != NULL) {
-            node->hooks.connectedCb(node);
+    if (!wasConnected && state.logic.mode == LOCAL_PANEL_CONNECTED) {
+        _startLocalName(panel);
+        configTime(_timezoneRule(panel), TIME_SERVER); // Runs in the background, repeats every hour
+        if (panel->hooks.connectedCb != NULL) {
+            panel->hooks.connectedCb(panel);
         }
     }
-    if (state.logic.mode == LOCAL_NODE_CONNECTED) {
+    if (state.logic.mode == LOCAL_PANEL_CONNECTED) {
         MDNS.update();
     }
 
-    local_node_web_update(node);
+    local_panel_web_update(panel);
 }
 
-bool local_node_is_connected(local_node_t* node) {
-    return node->state.logic.mode == LOCAL_NODE_CONNECTED;
+bool local_panel_is_connected(local_panel_t* panel) {
+    return panel->state.logic.mode == LOCAL_PANEL_CONNECTED;
 }
 
-bool local_node_server_enabled(local_node_t* node) {
-    return node->state.settings.serverEnabled;
+bool local_panel_server_enabled(local_panel_t* panel) {
+    return panel->state.settings.serverEnabled;
 }
 
-const char* local_node_server_url(local_node_t* node) {
-    return node->state.serverUrl;
+const char* local_panel_server_url(local_panel_t* panel) {
+    return panel->state.serverUrl;
 }
 
-const char* local_node_serial(local_node_t* node) {
-    return node->state.serial;
+const char* local_panel_serial(local_panel_t* panel) {
+    return panel->state.serial;
 }
 
-const char* local_node_key(local_node_t* node) {
-    return node->state.key;
+const char* local_panel_key(local_panel_t* panel) {
+    return panel->state.key;
 }
 
-bool local_node_local_time(struct tm* local) {
+bool local_panel_local_time(struct tm* local) {
     const time_t now = time(NULL);
     if (now < FIRST_VALID_TIME) {
         return false;
@@ -182,61 +182,61 @@ bool local_node_local_time(struct tm* local) {
     return true;
 }
 
-const char* local_node_id(local_node_t* node) {
-    return node->state.id;
+const char* local_panel_id(local_panel_t* panel) {
+    return panel->state.id;
 }
 
-void local_node_reset(local_node_t* node) {
-    (void)node; // Settings and WiFi exist only once
-    local_node_settings_erase();
+void local_panel_reset(local_panel_t* panel) {
+    (void)panel; // Settings and WiFi exist only once
+    local_panel_settings_erase();
     ESP.restart();
 }
 
-ESP8266WebServer* local_node_web_server(local_node_t* node) {
-    (void)node;
+ESP8266WebServer* local_panel_web_server(local_panel_t* panel) {
+    (void)panel;
     return &_server;
 }
 
-bool local_node_change_settings(local_node_t* node, const local_node_settings_t* settings) {
-    if (!local_node_settings_save(settings)) {
+bool local_panel_change_settings(local_panel_t* panel, const local_panel_settings_t* settings) {
+    if (!local_panel_settings_save(settings)) {
         return false;
     }
 
-    const String oldUrl = local_node_server_url(node);
-    const bool wasEnabled = local_node_server_enabled(node);
-    const String oldSerial = local_node_serial(node);
-    const String oldKey = local_node_key(node);
-    node->state.settings = *settings;
-    _useSettings(node);
-    if (node->hooks.serverChangedCb != NULL
-            && (oldUrl != local_node_server_url(node) || wasEnabled != local_node_server_enabled(node)
-                || oldSerial != local_node_serial(node) || oldKey != local_node_key(node))) {
-        node->hooks.serverChangedCb(node);
+    const String oldUrl = local_panel_server_url(panel);
+    const bool wasEnabled = local_panel_server_enabled(panel);
+    const String oldSerial = local_panel_serial(panel);
+    const String oldKey = local_panel_key(panel);
+    panel->state.settings = *settings;
+    _useSettings(panel);
+    if (panel->hooks.serverChangedCb != NULL
+            && (oldUrl != local_panel_server_url(panel) || wasEnabled != local_panel_server_enabled(panel)
+                || oldSerial != local_panel_serial(panel) || oldKey != local_panel_key(panel))) {
+        panel->hooks.serverChangedCb(panel);
     }
     return true;
 }
 
-void local_node_try_network(local_node_t* node, const char* ssid, const char* password) {
-    strlcpy(node->state.newSsid, ssid, sizeof(node->state.newSsid));
-    strlcpy(node->state.newPassword, password, sizeof(node->state.newPassword));
-    node->state.newResult = "";
-    node->state.newNetwork = true;
-    node->state.newNetworkTime = millis();
+void local_panel_try_network(local_panel_t* panel, const char* ssid, const char* password) {
+    strlcpy(panel->state.newSsid, ssid, sizeof(panel->state.newSsid));
+    strlcpy(panel->state.newPassword, password, sizeof(panel->state.newPassword));
+    panel->state.newResult = "";
+    panel->state.newNetwork = true;
+    panel->state.newNetworkTime = millis();
 }
 
-const char* local_node_status_text(local_node_t* node) {
-    auto& state = node->state;
+const char* local_panel_status_text(local_panel_t* panel) {
+    auto& state = panel->state;
 
     state.statusText = state.newResult;
     if (state.newResult.length() > 0) {
         state.statusText += ". ";
     }
 
-    if (state.newNetwork || state.logic.mode == LOCAL_NODE_TRY_NEW) {
+    if (state.newNetwork || state.logic.mode == LOCAL_PANEL_TRY_NEW) {
         state.statusText += String("Trying ") + state.newSsid;
-    } else if (state.logic.mode == LOCAL_NODE_TRY_SAVED) {
+    } else if (state.logic.mode == LOCAL_PANEL_TRY_SAVED) {
         state.statusText += String("Trying ") + state.settings.ssid;
-    } else if (state.logic.mode == LOCAL_NODE_CONNECTED) {
+    } else if (state.logic.mode == LOCAL_PANEL_CONNECTED) {
         state.statusText += String("Connected to ") + state.settings.ssid;
     } else {
         state.statusText += "Not connected";
@@ -250,15 +250,15 @@ const char* local_node_status_text(local_node_t* node) {
 //==============================================================================
 
 //! The id is also the host name, so only letters, digits and hyphens are allowed
-static void _makeId(local_node_t* node) {
+static void _makeId(local_panel_t* panel) {
     char name[MAX_NAME_LENGTH + 1];
-    strlcpy(name, (node->name != NULL) ? node->name : "", sizeof(name));
+    strlcpy(name, (panel->name != NULL) ? panel->name : "", sizeof(name));
     for (char* c = name; *c != '\0'; c++) {
         if (!isalnum((unsigned char)*c)) {
             *c = '-';
         }
     }
-    snprintf(node->state.id, sizeof(node->state.id), "%s-%04x", name, (unsigned int)(ESP.getChipId() & 0xFFFF));
+    snprintf(panel->state.id, sizeof(panel->state.id), "%s-%04x", name, (unsigned int)(ESP.getChipId() & 0xFFFF));
 }
 
 static void _startTry(const char* ssid, const char* password) {
@@ -286,29 +286,29 @@ static String _describeFailure(int reason, const char* ssid) {
     }
 }
 
-static void _openAp(local_node_t* node, unsigned long now) {
-    node->state.apTime = now;
-    node->state.apUp = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(node->state.id, node->state.settings.setupPassword);
+static void _openAp(local_panel_t* panel, unsigned long now) {
+    panel->state.apTime = now;
+    panel->state.apUp = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(panel->state.id, panel->state.settings.setupPassword);
 }
 
 //! Takes the defaults of the sketch for everything that is not set
-static void _useSettings(local_node_t* node) {
-    auto& state = node->state;
-    const local_node_settings_t& s = state.settings;
-    strlcpy(state.serverUrl, (s.serverUrl[0] != '\0') ? s.serverUrl : node->defaultServerUrl, sizeof(state.serverUrl));
-    strlcpy(state.serial, (s.serial[0] != '\0') ? s.serial : node->defaultSerial, sizeof(state.serial));
-    strlcpy(state.key, (s.key[0] != '\0') ? s.key : node->defaultKey, sizeof(state.key));
-    setTZ(_timezoneRule(node));
+static void _useSettings(local_panel_t* panel) {
+    auto& state = panel->state;
+    const local_panel_settings_t& s = state.settings;
+    strlcpy(state.serverUrl, (s.serverUrl[0] != '\0') ? s.serverUrl : panel->defaultServerUrl, sizeof(state.serverUrl));
+    strlcpy(state.serial, (s.serial[0] != '\0') ? s.serial : panel->defaultSerial, sizeof(state.serial));
+    strlcpy(state.key, (s.key[0] != '\0') ? s.key : panel->defaultKey, sizeof(state.key));
+    setTZ(_timezoneRule(panel));
 }
 
-static const char* _timezoneRule(local_node_t* node) {
-    const char* timezone = node->state.settings.timezone;
-    return (timezone[0] != '\0') ? timezone : node->defaultTimezone;
+static const char* _timezoneRule(local_panel_t* panel) {
+    const char* timezone = panel->state.settings.timezone;
+    return (timezone[0] != '\0') ? timezone : panel->defaultTimezone;
 }
 
 //! Makes the device reachable as <id>.local
-static void _startLocalName(local_node_t* node) {
+static void _startLocalName(local_panel_t* panel) {
     MDNS.end();
-    MDNS.begin(node->state.id);
+    MDNS.begin(panel->state.id);
     MDNS.addService("http", "tcp", HTTP_PORT);
 }

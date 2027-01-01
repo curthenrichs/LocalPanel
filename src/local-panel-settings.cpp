@@ -1,7 +1,7 @@
 /**
- * @file local-node-settings.cpp
+ * @file local-panel-settings.cpp
  * @author Curt Henrichs
- * @brief Checks and stores the settings of a local node
+ * @brief Checks and stores the settings of LocalPanel
  * @version 0.1
  * @date 2026-12-30
  * @copyright Copyright (c) 2026
@@ -22,14 +22,14 @@ extern "C" {
 #include <user_interface.h>
 }
 
-#include "./local-node-settings.hpp"
+#include "./local-panel-settings.hpp"
 
 //==============================================================================
 //  Preprocessor Constants
 //==============================================================================
 
 #define SETTINGS_MAGIC                  (0x444E4F4CUL)  // "LOND"
-#define SETTINGS_VERSION                (2)             // Raise when local_node_settings_t changes
+#define SETTINGS_VERSION                (2)             // Raise when local_panel_settings_t changes
 #define DATA_MAGIC                      (0x41444E4CUL)  // "LNDA"
 #define EEPROM_SIZE                     (1024)          // Always all of it, writing erases what is behind
 #define DATA_ADDRESS                    (768)
@@ -48,7 +48,7 @@ extern "C" {
 typedef struct _record {
     uint32_t magic;
     uint32_t version;
-    local_node_settings_t settings;
+    local_panel_settings_t settings;
     uint32_t crc;                       //! Over everything before it
 } _record_t;
 
@@ -69,7 +69,7 @@ typedef struct _record_v1 {
 typedef struct _data_record {
     uint32_t magic;
     uint32_t size;
-    uint8_t bytes[LOCAL_NODE_DATA_SIZE];
+    uint8_t bytes[LOCAL_PANEL_DATA_SIZE];
     uint32_t crc;
 } _data_record_t;
 
@@ -80,7 +80,7 @@ static_assert(DATA_ADDRESS + sizeof(_data_record_t) <= EEPROM_SIZE, "Data of the
 //  Public Constants
 //==============================================================================
 
-const local_node_timezone_t LOCAL_NODE_TIMEZONES[] = {
+const local_panel_timezone_t LOCAL_PANEL_TIMEZONES[] = {
     {"US Pacific",      "PST8PDT,M3.2.0,M11.1.0"},
     {"US Arizona",      "MST7"},
     {"US Mountain",     "MST7MDT,M3.2.0,M11.1.0"},
@@ -96,17 +96,17 @@ const local_node_timezone_t LOCAL_NODE_TIMEZONES[] = {
     {"Japan",           "JST-9"},
     {"Sydney",          "AEST-10AEDT,M10.1.0,M4.1.0/3"},
 };
-const int LOCAL_NODE_NUM_TIMEZONES = sizeof(LOCAL_NODE_TIMEZONES) / sizeof(LOCAL_NODE_TIMEZONES[0]);
+const int LOCAL_PANEL_NUM_TIMEZONES = sizeof(LOCAL_PANEL_TIMEZONES) / sizeof(LOCAL_PANEL_TIMEZONES[0]);
 
 //==============================================================================
 //  Private Function Prototypes
 //==============================================================================
 
 static uint32_t _recordCrc(const _record_t& record);
-static bool _loadVersion1(local_node_settings_t* settings);
+static bool _loadVersion1(local_panel_settings_t* settings);
 static uint32_t _dataCrc(const _data_record_t& record);
 static bool _isPrintable(const char* text);
-static void _loadChipNetwork(local_node_settings_t* settings);
+static void _loadChipNetwork(local_panel_settings_t* settings);
 static bool _isHost(const String& host);
 static bool _isPort(const String& port);
 
@@ -114,7 +114,7 @@ static bool _isPort(const String& port);
 //  Public Function Implementation - Storage
 //==============================================================================
 
-bool local_node_settings_load(local_node_settings_t* settings) {
+bool local_panel_settings_load(local_panel_settings_t* settings) {
     std::unique_ptr<_record_t> record(new _record_t);
     EEPROM.begin(EEPROM_SIZE);
     memcpy((void*)record.get(), EEPROM.getConstDataPtr(), sizeof(_record_t));
@@ -126,7 +126,7 @@ bool local_node_settings_load(local_node_settings_t* settings) {
         return true;
     }
 
-    new (settings) local_node_settings_t(); // Without a copy on the stack
+    new (settings) local_panel_settings_t(); // Without a copy on the stack
     if (_loadVersion1(settings)) {
         return true;
     }
@@ -134,7 +134,7 @@ bool local_node_settings_load(local_node_settings_t* settings) {
     return false;
 }
 
-bool local_node_settings_save(const local_node_settings_t* settings) {
+bool local_panel_settings_save(const local_panel_settings_t* settings) {
     // Start with zeros, so that the same settings always give the same bytes
     std::unique_ptr<_record_t> record(new _record_t);
     memset((void*)record.get(), 0, sizeof(_record_t));
@@ -158,7 +158,7 @@ bool local_node_settings_save(const local_node_settings_t* settings) {
     return EEPROM.end();
 }
 
-void local_node_settings_erase() {
+void local_panel_settings_erase() {
     EEPROM.begin(EEPROM_SIZE);
     for (int i = 0; i < EEPROM_SIZE; i++) {
         EEPROM.write(i, 0xFF);
@@ -181,8 +181,8 @@ void local_node_settings_erase() {
     }
 }
 
-bool local_node_data_save(const void* data, size_t size) {
-    if (size > LOCAL_NODE_DATA_SIZE) {
+bool local_panel_data_save(const void* data, size_t size) {
+    if (size > LOCAL_PANEL_DATA_SIZE) {
         return false;
     }
     _data_record_t record;
@@ -200,13 +200,13 @@ bool local_node_data_save(const void* data, size_t size) {
     return EEPROM.end();
 }
 
-bool local_node_data_load(void* data, size_t size) {
+bool local_panel_data_load(void* data, size_t size) {
     _data_record_t record;
     EEPROM.begin(EEPROM_SIZE);
     memcpy(&record, EEPROM.getConstDataPtr() + DATA_ADDRESS, sizeof(record));
     EEPROM.end();
 
-    if (record.magic != DATA_MAGIC || record.size != size || size > LOCAL_NODE_DATA_SIZE 
+    if (record.magic != DATA_MAGIC || record.size != size || size > LOCAL_PANEL_DATA_SIZE 
             || record.crc != _dataCrc(record)) {
         return false;
     }
@@ -218,7 +218,7 @@ bool local_node_data_load(void* data, size_t size) {
 //  Public Function Implementation - Checks
 //==============================================================================
 
-const char* local_node_check_url(const char* input, char* output, size_t outputSize) {
+const char* local_panel_check_url(const char* input, char* output, size_t outputSize) {
     String url = input;
     url.trim();
 
@@ -255,12 +255,12 @@ const char* local_node_check_url(const char* input, char* output, size_t outputS
     return NULL;
 }
 
-const char* local_node_check_ssid(const char* ssid) {
+const char* local_panel_check_ssid(const char* ssid) {
     size_t length = strlen(ssid);
     return (length >= 1 && length <= 32) ? NULL : "The network name must have 1 to 32 characters";
 }
 
-const char* local_node_check_wifi_password(const char* password) {
+const char* local_panel_check_wifi_password(const char* password) {
     size_t length = strlen(password);
     bool ok = (length == 0) || (length >= 8 && length <= 63);
     if (length == 64) { // The key itself instead of a password
@@ -272,7 +272,7 @@ const char* local_node_check_wifi_password(const char* password) {
     return ok ? NULL : "The WiFi password must have 8 to 63 characters";
 }
 
-const char* local_node_check_setup_password(const char* password) {
+const char* local_panel_check_setup_password(const char* password) {
     size_t length = strlen(password);
     if (length < 8 || length > 63) {
         return "The setup password must have 8 to 63 characters";
@@ -283,7 +283,7 @@ const char* local_node_check_setup_password(const char* password) {
     return NULL;
 }
 
-const char* local_node_check_serial(const char* serial) {
+const char* local_panel_check_serial(const char* serial) {
     const size_t length = strlen(serial);
     bool ok = length >= 1 && length <= 32;
     for (size_t i = 0; i < length; i++) {
@@ -292,15 +292,15 @@ const char* local_node_check_serial(const char* serial) {
     return ok ? NULL : "The serial number must have 1 to 32 letters, digits or hyphens";
 }
 
-const char* local_node_check_key(const char* key) {
+const char* local_panel_check_key(const char* key) {
     const size_t length = strlen(key);
     return (length >= 8 && length <= 64 && _isPrintable(key)) ? NULL 
         : "The key must have 8 to 64 English letters, digits or common symbols";
 }
 
-const char* local_node_check_timezone(const char* rule) {
-    for (int i = 0; i < LOCAL_NODE_NUM_TIMEZONES; i++) {
-        if (strcmp(rule, LOCAL_NODE_TIMEZONES[i].rule) == 0) {
+const char* local_panel_check_timezone(const char* rule) {
+    for (int i = 0; i < LOCAL_PANEL_NUM_TIMEZONES; i++) {
+        if (strcmp(rule, LOCAL_PANEL_TIMEZONES[i].rule) == 0) {
             return NULL;
         }
     }
@@ -320,7 +320,7 @@ static uint32_t _dataCrc(const _data_record_t& record) {
 }
 
 //! Settings from before serial number, key and time zone were added
-static bool _loadVersion1(local_node_settings_t* settings) {
+static bool _loadVersion1(local_panel_settings_t* settings) {
     std::unique_ptr<_record_v1_t> record(new _record_v1_t);
     EEPROM.begin(EEPROM_SIZE);
     memcpy(record.get(), EEPROM.getConstDataPtr(), sizeof(_record_v1_t));
@@ -346,7 +346,7 @@ static bool _isPrintable(const char* text) {
     return true;
 }
 
-static void _loadChipNetwork(local_node_settings_t* settings) {
+static void _loadChipNetwork(local_panel_settings_t* settings) {
     struct station_config config;
     if (!wifi_station_get_config_default(&config) || config.ssid[0] == 0xFF) { // 0xFF is erased flash
         return;
